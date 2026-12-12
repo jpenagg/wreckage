@@ -19,6 +19,13 @@ var (
 	reKVSecret = regexp.MustCompile(`(?i)(\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|token)\b\s*[:=]\s*["']?)([^\s"',;}{]{4,})(["']?)`)
 )
 
+var nonSecretProseWords = map[string]struct{}{
+	"true": {}, "false": {}, "null": {}, "none": {}, "empty": {},
+	"unexpected": {}, "invalid": {}, "missing": {}, "expired": {},
+	"failed": {}, "error": {}, "denied": {}, "forbidden": {},
+	"required": {}, "unknown": {}, "unauthorized": {}, "unavailable": {},
+}
+
 // Scrub replaces secret tokens, credentials, and password key-value pairs with [REDACTED]
 // so logs and triage bundles are safe to save to disk or send to an external AI agent.
 func Scrub(input string) string {
@@ -35,9 +42,12 @@ func Scrub(input string) string {
 		if len(sub) != 4 {
 			return match
 		}
-		// Avoid scrubbing already masked placeholders or boolean/empty-like values.
+		// Avoid scrubbing already masked placeholders or normal English error prose (e.g. "token: unexpected status").
 		val := strings.TrimSpace(sub[2])
-		if strings.HasPrefix(val, "[REDACTED") || val == "••••••••" || strings.EqualFold(val, "true") || strings.EqualFold(val, "false") || strings.EqualFold(val, "null") {
+		if strings.HasPrefix(val, "[REDACTED") || val == "••••••••" {
+			return match
+		}
+		if _, isProse := nonSecretProseWords[strings.ToLower(val)]; isProse {
 			return match
 		}
 		return sub[1] + "[REDACTED]" + sub[3]

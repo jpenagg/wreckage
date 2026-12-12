@@ -34,4 +34,9 @@ func TestScrubRedactsCommonSecretsInLogs(t *testing.T) {
 	if !strings.Contains(out, "normal_field=ok") {
 		t.Errorf("expected non-secret field preserved, got:\n%s", out)
 	}
+
+	prose := `failed to fetch anonymous token: unexpected status from GET request`
+	if got := Scrub(prose); got != prose {
+		t.Errorf("false-positive redaction on error prose: got %q", got)
+	}
 }

@@ -236,5 +236,8 @@ func sanitizeFilename(s string) string {
 }
 
 func escapePipe(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ; ")
+	s = strings.ReplaceAll(s, "\n", " ; ")
+	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), ";"))
 	return strings.ReplaceAll(s, "|", "\\|")
 }

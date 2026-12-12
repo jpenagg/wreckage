@@ -228,13 +228,16 @@ func (p *LiveProvider) buildIncident(
 		}
 	}
 
-	// Try previous logs first when container has restarted; fall back cleanly to current logs.
+	// Try previous logs first when container has restarted; fall back cleanly to current logs
+	// (including when containerd returns an HTTP 200 "unable to retrieve container logs" stub).
 	var logs model.LogBundle
 	if containerName != "" {
 		if restarts > 0 {
 			logs, _ = p.FetchLogs(ctx, pod.Namespace, pod.Name, containerName, true, defaultLogTailLines)
-			if len(logs.Lines) == 0 {
-				logs, _ = p.FetchLogs(ctx, pod.Namespace, pod.Name, containerName, false, defaultLogTailLines)
+			if len(logs.Lines) == 0 || isUnavailableLogStub(logs) {
+				if curLogs, curErr := p.FetchLogs(ctx, pod.Namespace, pod.Name, containerName, false, defaultLogTailLines); curErr == nil && len(curLogs.Lines) > 0 && !isUnavailableLogStub(curLogs) {
+					logs = curLogs
+				}
 			}
 		} else {
 			logs, _ = p.FetchLogs(ctx, pod.Namespace, pod.Name, containerName, false, defaultLogTailLines)
@@ -628,4 +631,11 @@ func incidentActivityTime(inc model.Incident) time.Time {
 		return inc.LastRestartAt
 	}
 	return inc.PodCreatedAt
+}
+
+func isUnavailableLogStub(b model.LogBundle) bool {
+	if len(b.Lines) != 1 {
+		return false
+	}
+	return strings.Contains(strings.ToLower(b.Lines[0].Text), "unable to retrieve container logs")
 }

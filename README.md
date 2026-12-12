@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="wreckage TUI screenshot" width="100%" />
+  <img src="assets/wrkg-demo.png" alt="wreckage TUI screenshot" width="100%" />
 </p>
 
 `wreckage` works with **zero instrumentation** on any Kubernetes cluster out of the box (just your read-only `kubeconfig`), and scales up smoothly when you plug in Prometheus, Loki, Tempo, custom plugins, or an optional in-cluster `wreckage serve` pod for 24h crash retention.

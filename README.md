@@ -1,6 +1,23 @@
-# wreckage
+<p align="center">
+  <img src="assets/logo.svg" alt="wreckage logo" width="96" height="96" />
+</p>
 
-**Open-source SRE incident triage workbench for your terminal—with plug-and-play observability sources, live streaming AI, and read-only safety by default.**
+<h1 align="center">wreckage</h1>
+
+<p align="center">
+  <strong>Open-source SRE incident triage workbench for your terminal</strong><br />
+  Plug-and-play observability sources · Live streaming BYO AI · Strictly read-only by default
+</p>
+
+<p align="center">
+  <a href="https://github.com/jpenagg/wreckage/actions/workflows/ci.yml"><img src="https://github.com/jpenagg/wreckage/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-7AA2F7.svg" alt="License: Apache 2.0" /></a>
+  <img src="https://img.shields.io/badge/go-1.24+-7DCFFF.svg" alt="Go 1.24+" />
+</p>
+
+<p align="center">
+  <img src="assets/screenshot.png" alt="wreckage TUI screenshot" width="100%" />
+</p>
 
 `wreckage` works with **zero instrumentation** on any Kubernetes cluster out of the box (just your read-only `kubeconfig`), and scales up smoothly when you plug in Prometheus, Loki, Tempo, custom plugins, or an optional in-cluster `wreckage serve` pod for 24h crash retention.
 

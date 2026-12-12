@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="96" fill="#13141C"/>
+  <rect x="2" y="2" width="508" height="508" rx="94" fill="none" stroke="#25293E" stroke-width="3"/>
+  <defs>
+    <clipPath id="f1L"><polygon points="0,0 264,0 218,512 0,512"/></clipPath>
+    <clipPath id="f1R"><polygon points="282,0 512,0 512,512 236,512"/></clipPath>
+  </defs>
+  <g transform="translate(0, 14)">
+    <g clip-path="url(#f1L)" transform="translate(-7, 2) rotate(-5 220 290)">
+      <polygon points="256,94 150,264 362,264" fill="#ECEFF4"/>
+      <polygon points="78,252 434,252 372,354 140,354" fill="#7AA2F7"/>
+      <polygon points="78,252 198,252 140,354" fill="#9BB8FF" opacity="0.28"/>
+      <polygon points="150,264 256,264 256,354 140,354" fill="#4B6FD4"/>
+    </g>
+    <g clip-path="url(#f1R)" transform="translate(7, 11) rotate(7 292 290)">
+      <polygon points="256,94 150,264 362,264" fill="#ECEFF4"/>
+      <polygon points="256,94 294,264 256,264" fill="#F7768E"/>
+      <polygon points="78,252 434,252 372,354 140,354" fill="#7AA2F7"/>
+      <polygon points="312,252 434,252 372,354" fill="#7DCFFF" opacity="0.52"/>
+    </g>
+  </g>
+</svg>

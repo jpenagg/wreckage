@@ -2,85 +2,145 @@
   <img src="assets/logo.svg" alt="wreckage logo" width="96" height="96" />
 </p>
 
-<h1 align="center">wreckage</h1>
+<h1 align="center">wreckage (<code>wrkg</code>)</h1>
 
 <p align="center">
-  <strong>Open-source SRE incident triage workbench for your terminal</strong><br />
-  Plug-and-play observability sources · Live streaming BYO AI · Strictly read-only by default
+  <strong>Read-only SRE incident triage workbench for your terminal</strong><br />
+  Correlates Kubernetes crashes, ReplicaSet diffs, logs, alerts, and traces on one screen — with optional BYO streaming AI and 20-line plugins.
 </p>
 
 <p align="center">
   <a href="https://github.com/jpenagg/wreckage/actions/workflows/ci.yml"><img src="https://github.com/jpenagg/wreckage/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/jpenagg/wreckage/releases"><img src="https://img.shields.io/github/v/release/jpenagg/wreckage?color=7AA2F7" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-7AA2F7.svg" alt="License: Apache 2.0" /></a>
-  <img src="https://img.shields.io/badge/go-1.24+-7DCFFF.svg" alt="Go 1.24+" />
+  <img src="https://img.shields.io/badge/go-1.26+-7DCFFF.svg" alt="Go 1.26+" />
 </p>
 
 <p align="center">
   <img src="assets/wrkg-demo.png" alt="wreckage TUI screenshot" width="100%" />
 </p>
 
-`wreckage` works with **zero instrumentation** on any Kubernetes cluster out of the box (just your read-only `kubeconfig`), and scales up smoothly when you plug in Prometheus, Loki, Tempo, custom plugins, or an optional in-cluster `wreckage serve` pod for 24h crash retention.
+## What it does
 
-## Why wreckage?
+During an incident, `k9s` and `kubectl` make you hop across Pods, Events, `--previous` logs, ReplicaSets, Nodes, Prometheus, and Tempo just to answer *"what broke and what changed?"*
 
-- **Zero-instrumentation baseline:** Surfaces crashing, OOMKilled, ImagePullBackOff, Pending/Unschedulable, and liveness-probe-killed workloads with semantic `Deployment`/`StatefulSet` revision diffs, secret masking, and previous/current logs—nothing installed in your cluster required.
-- **Plug-and-play & extendable (`~/.config/wreckage/config.yaml`):**
-  - Built-in sources: `kubernetes`, `prometheus`, `loki`, `tempo`, and `remote` (in-cluster `wrkg serve`).
-  - **Custom Plugins (`type: exec`):** Plug in Datadog, Sentry, PagerDuty, CloudWatch, or internal tools with any 20-line script speaking JSON over stdin/stdout (see `examples/plugins/sample-sentry.sh`).
-  - **Graceful degradation:** Uninstrumented services still get full K8s/diff/log triage while instrumented services light up trace waterfalls and golden-signal sparklines.
-- **Embedded streaming AI (BYO agent):**
-  - Per-signal conversation threads inside the TUI with live token streaming.
-  - Auto-detects local CLIs you already have authenticated (`claude`, `opencode`, `agy`), direct APIs (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`), or local `ollama`—switch live with `A`.
-  - Automatically scrubs secrets (Bearer tokens, JWTs, AWS/Stripe/GitHub keys, DSN passwords) before exporting or sending context to an AI backend.
-- **Read-Only (`RO`) by default + auditable elevation:**
-  - Starts strictly read-only. Press `x` to inspect/copy proposed remediation commands.
-  - Elevate explicitly with `Ctrl+E` (or `--allow-actions`); every execution still requires `[y/N]` confirmation and logs to `~/.local/share/wreckage/audit.log`.
-- **Optional in-cluster server (`wrkg serve`):**
-  - Deploy `deploy/k8s/wreckage-server.yaml` (strictly read-only RBAC) to retain ephemeral 3 AM crash snapshots before Kubernetes garbage-collects pods or expires events, reach internal ClusterIP Prometheus/Loki/Tempo without `port-forward` juggling, and connect from your laptop with `wrkg --server ...`.
+`wrkg` puts the correlated answer on one screen—starting with **zero cluster installation** and **zero app instrumentation** (just your read-only `kubeconfig`), and scaling up when you plug in Prometheus, Loki, Tempo, custom `exec` plugins, or an optional in-cluster `wrkg serve` pod.
+
+### 15-Second Walkthrough
+
+<p align="center">
+  <img src="assets/wrkg-demo.gif" alt="wrkg 15-second walkthrough" width="100%" />
+</p>
+
+### How is this different from `k9s`?
+
+| | `k9s` | `wreckage` (`wrkg`) |
+| --- | --- | --- |
+| Primary job | Cluster resource browser & editor | Automated incident triage lens |
+| Signal scope | Kubernetes objects | K8s + Prometheus + Loki + Tempo + custom plugins |
+| Revision diffing | Manual YAML comparison | Automatic `Deployment`/`StatefulSet` diff with suspect highlighting & secret masking |
+| Exit 137 | Raw termination reason | Distinguishes **cgroup OOMKill** vs. **Liveness Probe SIGKILL** |
+| Safety model | Full kubeconfig permissions | Strictly **Read-Only (`RO`)** by default; opt-in confirmation-gated elevation + audit log |
+
+## Architecture
+
+```text
+  Client-Only (default, zero install)                 Optional In-Cluster Server (wrkg serve)
+  ───────────────────────────────────                 ───────────────────────────────────────
+  wrkg -A                                             deploy/k8s/wreckage-server.yaml (RO RBAC)
+   ├── K8s API (Pods, Events, RS diffs, Logs, Nodes)   ├── Continuous polling + 24h crash retention
+   ├── Optional: Prometheus / Loki / Tempo             ├── Internal ClusterIP Prom / Loki / Tempo
+   ├── Optional: 20-line JSON exec plugins             ├── Secret scrubbing on ingest
+   ├── Secret scrubber + Markdown exporter             └── Read-only HTTP API (/api/v1/*)
+   └── Local BYO streaming AI (claude/opencode/agy/API)      ▲
+                                                             └── wrkg --server http://127.0.0.1:8080
+```
 
 ## Quick Start
 
-### Install / Build
+### Install
+Download a pre-built binary from [**GitHub Releases**](https://github.com/jpenagg/wreckage/releases), or install via Go:
+
 ```bash
 go install github.com/jpenagg/wreckage/cmd/wrkg@latest
-# or build locally:
-go build -o wrkg ./cmd/wrkg
 ```
 
-### 1. Try offline right now (no cluster needed)
+Or build from source:
+
+```bash
+git clone https://github.com/jpenagg/wreckage.git
+cd wreckage
+make build
+```
+
+### 1. Try offline in 10 seconds (no cluster needed)
 ```bash
 ./wrkg --demo
 ```
+Includes 6 realistic scenarios: an OOMKill caused by a lowered memory limit, a sneaky Exit-137 Liveness Probe kill, a CrashLoopBackOff Go panic, an ImagePullBackOff, a Pending/Unschedulable pod, and a **non-crashing** OpenSearch latency spike surfaced purely via Prometheus + Tempo + Sentry plugin.
 
-### 2. Run directly against your cluster (zero-install client mode)
+### 2. Run against your real cluster (zero-install, read-only)
 ```bash
 ./wrkg -A
 ./wrkg --kubeconfig ~/.kube/prod.yaml --context prod-east -n checkout
 ./wrkg --init-config   # generate starter ~/.config/wreckage/config.yaml
 ```
 
-### 3. Optional: run the in-cluster server & connect remotely
-Test locally in two terminals:
+### 3. Live-test against a real local `kind` cluster
 ```bash
-# Terminal 1: start the read-only retention server
-./wrkg serve --demo --listen 127.0.0.1:8080
-
-# Terminal 2: hook your TUI up to the server
-./wrkg --server http://127.0.0.1:8080
+kind create cluster --name wrkg-dev
+./examples/kind-chaos/apply.sh   # deploys real OOMKill, ProbeKill, CrashLoop, ImagePull, Pending + healthy control
+./wrkg -n wrkg-chaos
 ```
-Or deploy in-cluster with read-only RBAC:
+
+### 4. Optional: in-cluster retention server (`wrkg serve`)
+Keep 3 AM crashes before Kubernetes expires Events (1h) or rotates `--previous` logs, and reach cluster-internal Prometheus/Loki/Tempo without `port-forward` juggling:
+
 ```bash
+# Local smoke test in two terminals:
+./wrkg serve --demo --listen 127.0.0.1:8080
+./wrkg --server http://127.0.0.1:8080
+
+# Or deploy in-cluster with strictly read-only RBAC:
 kubectl apply -f deploy/k8s/wreckage-server.yaml
 kubectl -n wreckage-system port-forward svc/wreckage-server 8080:8080
 ./wrkg --server http://127.0.0.1:8080
 ```
 
-### 4. Headless / scripting modes
+### 5. Non-interactive / scripting modes
 ```bash
 ./wrkg --demo --list-sources
-./wrkg --demo --export search-api
-./wrkg --demo --export checkout-api --ask "Draft a 3-line Slack update"
+./wrkg --demo --export checkout-api
+./wrkg --demo --export search-api --ask "explain the trace bottleneck"
 ```
+
+## Plug-and-Play Sources & 20-Line Plugins
+
+Enable built-in sources (`kubernetes`, `prometheus`, `loki`, `tempo`, `remote`) or plug in **any** vendor (Datadog, Sentry, PagerDuty, CloudWatch, internal tools) in `~/.config/wreckage/config.yaml` with `type: exec`:
+
+```yaml
+sources:
+  - name: sentry-plugin
+    type: exec
+    enabled: true
+    command: ./examples/plugins/sample-sentry.sh
+```
+
+Plugins receive `{"action":"list"|"enrich","namespace":"...","service":"..."}` on `stdin` and return JSON (`incidents`, `alerts`, `traces`, `errorClusters`, `metrics`) on `stdout`. Uninstrumented workloads degrade gracefully—tabs dim cleanly when no trace or alert source matches.
+
+## Embedded BYO Streaming AI
+
+- Press **`a`** on any signal to ask follow-up questions with that signal's redacted evidence automatically attached (isolated thread per signal).
+- Press **`A`** (or `Ctrl+P`) to connect or switch backends live with zero restart:
+  - **Local CLI agents (zero extra API keys):** `claude`, `opencode`, `agy` (live streaming via `stream-json` / `--format json` / stdout pipe).
+  - **Direct HTTP APIs (SSE streaming):** Anthropic (`ANTHROPIC_API_KEY`), Gemini (`GEMINI_API_KEY`), OpenAI (`OPENAI_API_KEY`), or local Ollama.
+  - **Offline demo AI:** built-in context-aware responder for `--demo`.
+
+## Security & Privacy
+
+- **Strictly Read-Only (`RO`) by default:** Proposed commands in `[x] Actions` can be inspected and copied (`c`), never executed.
+- **Explicit Elevation (`Ctrl+E` or `--allow-actions`):** Even in `ELEVATED` mode, every command displays a risk tier (`LOW` / `MEDIUM` / `HIGH`), requires final `[y/N]` approval, and appends a JSONL entry to `~/.local/share/wreckage/audit.log`. In `--demo`, elevated runs always simulate safely as `[DEMO DRY-RUN]`.
+- **Automatic Secret Redaction:** Env diffs mask `SecretKeyRef` and secret-looking keys; all Markdown exports, server snapshots, and AI prompt payloads pass through `internal/redact` to scrub Bearer tokens, JWTs, AWS/Stripe/GitHub keys, DSN credentials, and `password=`/`token=` pairs.
 
 ## Keybindings
 
@@ -101,6 +161,14 @@ kubectl -n wreckage-system port-forward svc/wreckage-server 8080:8080
 | `e` | Export redacted Markdown report (clipboard + file) |
 | `n` / `r` | Switch namespace · refresh all sources |
 | `?` / `q` | Help overlay · Quit |
+
+## Contributing & Validation
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Run the full local validation suite (formatting, `go vet`, race detector tests across all 9 packages, CLI/plugin/server E2E smoke tests):
+
+```bash
+make validate
+```
 
 ## License
 

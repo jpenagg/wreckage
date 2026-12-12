@@ -25,7 +25,7 @@
 
 - **Zero-instrumentation baseline:** Surfaces crashing, OOMKilled, ImagePullBackOff, Pending/Unschedulable, and liveness-probe-killed workloads with semantic `Deployment`/`StatefulSet` revision diffs, secret masking, and previous/current logs—nothing installed in your cluster required.
 - **Plug-and-play & extendable (`~/.config/wreckage/config.yaml`):**
-  - Built-in sources: `kubernetes`, `prometheus`, `loki`, `tempo`, and `remote` (in-cluster `wreckage serve`).
+  - Built-in sources: `kubernetes`, `prometheus`, `loki`, `tempo`, and `remote` (in-cluster `wrkg serve`).
   - **Custom Plugins (`type: exec`):** Plug in Datadog, Sentry, PagerDuty, CloudWatch, or internal tools with any 20-line script speaking JSON over stdin/stdout (see `examples/plugins/sample-sentry.sh`).
   - **Graceful degradation:** Uninstrumented services still get full K8s/diff/log triage while instrumented services light up trace waterfalls and golden-signal sparklines.
 - **Embedded streaming AI (BYO agent):**
@@ -35,45 +35,51 @@
 - **Read-Only (`RO`) by default + auditable elevation:**
   - Starts strictly read-only. Press `x` to inspect/copy proposed remediation commands.
   - Elevate explicitly with `Ctrl+E` (or `--allow-actions`); every execution still requires `[y/N]` confirmation and logs to `~/.local/share/wreckage/audit.log`.
-- **Optional in-cluster server (`wreckage serve`):**
-  - Deploy `deploy/k8s/wreckage-server.yaml` (strictly read-only RBAC) to retain ephemeral 3 AM crash snapshots before Kubernetes garbage-collects pods or expires events, reach internal ClusterIP Prometheus/Loki/Tempo without `port-forward` juggling, and connect from your laptop with `wreckage --server ...`.
+- **Optional in-cluster server (`wrkg serve`):**
+  - Deploy `deploy/k8s/wreckage-server.yaml` (strictly read-only RBAC) to retain ephemeral 3 AM crash snapshots before Kubernetes garbage-collects pods or expires events, reach internal ClusterIP Prometheus/Loki/Tempo without `port-forward` juggling, and connect from your laptop with `wrkg --server ...`.
 
 ## Quick Start
 
+### Install / Build
+```bash
+go install github.com/jpenagg/wreckage/cmd/wrkg@latest
+# or build locally:
+go build -o wrkg ./cmd/wrkg
+```
+
 ### 1. Try offline right now (no cluster needed)
 ```bash
-go build -o wreckage ./cmd/wreckage
-./wreckage --demo
+./wrkg --demo
 ```
 
 ### 2. Run directly against your cluster (zero-install client mode)
 ```bash
-./wreckage -A
-./wreckage --kubeconfig ~/.kube/prod.yaml --context prod-east -n checkout
-./wreckage --init-config   # generate starter ~/.config/wreckage/config.yaml
+./wrkg -A
+./wrkg --kubeconfig ~/.kube/prod.yaml --context prod-east -n checkout
+./wrkg --init-config   # generate starter ~/.config/wreckage/config.yaml
 ```
 
 ### 3. Optional: run the in-cluster server & connect remotely
 Test locally in two terminals:
 ```bash
 # Terminal 1: start the read-only retention server
-./wreckage serve --demo --listen 127.0.0.1:8080
+./wrkg serve --demo --listen 127.0.0.1:8080
 
 # Terminal 2: hook your TUI up to the server
-./wreckage --server http://127.0.0.1:8080
+./wrkg --server http://127.0.0.1:8080
 ```
 Or deploy in-cluster with read-only RBAC:
 ```bash
 kubectl apply -f deploy/k8s/wreckage-server.yaml
 kubectl -n wreckage-system port-forward svc/wreckage-server 8080:8080
-./wreckage --server http://127.0.0.1:8080
+./wrkg --server http://127.0.0.1:8080
 ```
 
 ### 4. Headless / scripting modes
 ```bash
-./wreckage --demo --list-sources
-./wreckage --demo --export search-api
-./wreckage --demo --export checkout-api --ask "Draft a 3-line Slack update"
+./wrkg --demo --list-sources
+./wrkg --demo --export search-api
+./wrkg --demo --export checkout-api --ask "Draft a 3-line Slack update"
 ```
 
 ## Keybindings

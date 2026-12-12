@@ -5,14 +5,13 @@ Contributions are welcome—whether it's a new observability source adapter, an 
 ## Development Setup
 
 ```bash
-go test -race ./...
-go vet ./...
-go run ./cmd/wreckage --demo
+make validate
+go run ./cmd/wrkg --demo
 ```
 
 ## Architecture Overview
 
-- `cmd/wreckage/` — CLI entrypoint (TUI, `--report`, `--ask`, and `wreckage serve` server mode)
+- `cmd/wrkg/` — CLI entrypoint (`wrkg` TUI, `--report`, `--ask`, and `wrkg serve` server mode)
 - `internal/model/` — Shared JSON-serializable incident, alert, trace, metric, and action types
 - `internal/source/` — Plug-and-play signal adapters (`kubernetes`, `prometheus`, `loki`, `tempo`, `remote`, and `exec` external plugins) + service-level correlation `Registry`
 - `internal/analyze/` — Pure Kubernetes crash diagnosis, semantic PodSpec revision diffing, log classification, and timeline merging

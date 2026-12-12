@@ -8,9 +8,9 @@ before:
     - go test -race ./...
 
 builds:
-  - id: wreckage
-    main: ./cmd/wreckage
-    binary: wreckage
+  - id: wrkg
+    main: ./cmd/wrkg
+    binary: wrkg
     env:
       - CGO_ENABLED=0
     ldflags:

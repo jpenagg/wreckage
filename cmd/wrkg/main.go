@@ -60,7 +60,7 @@ func main() {
 	flag.StringVar(&namespace, "namespace", "", "Namespace to inspect")
 	flag.BoolVar(&allNamespaces, "A", false, "Inspect all namespaces (shorthand)")
 	flag.BoolVar(&allNamespaces, "all-namespaces", false, "Inspect all namespaces")
-	flag.StringVar(&serverURL, "server", "", "Connect to an optional in-cluster `wreckage serve` URL (e.g. http://127.0.0.1:8080)")
+	flag.StringVar(&serverURL, "server", "", "Connect to an optional in-cluster `wrkg serve` URL (e.g. http://127.0.0.1:8080)")
 	flag.StringVar(&serverToken, "server-token", os.Getenv("WRECKAGE_SERVER_TOKEN"), "Bearer token for --server authentication")
 	flag.StringVar(&agentProvider, "agent", "", "AI agent provider (auto, anthropic, gemini, openai, ollama, claude-cli, opencode-cli, agy-cli, demo)")
 	flag.StringVar(&agentModel, "model", "", "Override AI model name")
@@ -73,7 +73,7 @@ func main() {
 	flag.Parse()
 
 	if showVersion {
-		fmt.Printf("wreckage %s\n", version)
+		fmt.Printf("wrkg (wreckage) %s\n", version)
 		return
 	}
 
@@ -154,9 +154,9 @@ func main() {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error initializing sources: %v\n\n", err)
 			fmt.Fprintf(os.Stderr, "Tips:\n")
-			fmt.Fprintf(os.Stderr, "  • Run `wreckage --demo` to explore multi-source triage & the embedded AI agent offline.\n")
-			fmt.Fprintf(os.Stderr, "  • Run `wreckage --server http://127.0.0.1:8080` to connect to an in-cluster wreckage server.\n")
-			fmt.Fprintf(os.Stderr, "  • Run `wreckage --init-config` to configure Prometheus, Loki, Tempo, or custom plugins.\n")
+			fmt.Fprintf(os.Stderr, "  • Run `wrkg --demo` to explore multi-source triage & the embedded AI agent offline.\n")
+			fmt.Fprintf(os.Stderr, "  • Run `wrkg --server http://127.0.0.1:8080` to connect to an in-cluster wreckage server.\n")
+			fmt.Fprintf(os.Stderr, "  • Run `wrkg --init-config` to configure Prometheus, Loki, Tempo, or custom plugins.\n")
 			os.Exit(1)
 		}
 		if !allNamespaces && namespace == "" {

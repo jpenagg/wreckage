@@ -1,5 +1,5 @@
 # Example wreckage configuration (~/.config/wreckage/config.yaml)
-# Generate a copy anytime with: wreckage --init-config
+# Generate a copy anytime with: wrkg --init-config
 
 sources:
   # Always-available zero-instrumentation Kubernetes baseline

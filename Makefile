@@ -1,12 +1,12 @@
 GO := $(shell command -v mise >/dev/null 2>&1 && echo "mise exec -- go" || echo "go")
-BINARY := ./wreckage
+BINARY := ./wrkg
 
 .PHONY: all build fmt-check vet test smoke smoke-cli smoke-server smoke-plugin validate clean
 
 all: build
 
 build:
-	$(GO) build -o $(BINARY) ./cmd/wreckage
+	$(GO) build -o $(BINARY) ./cmd/wrkg
 
 fmt-check:
 	@UNFORMATTED=$$($(GO)fmt -l . 2>/dev/null || gofmt -l .); \

@@ -1,0 +1,21 @@
+# Binaries
+/wreckage
+/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test / coverage
+*.test
+*.out
+coverage.html
+
+# Exported triage reports
+wreckage-report-*.md
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/

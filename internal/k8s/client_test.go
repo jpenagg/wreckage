@@ -1,0 +1,178 @@
+package k8s
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/jpenagg/wreckage/internal/model"
+)
+
+func TestLiveProviderCorrelatesDeploymentRevisionDiff(t *testing.T) {
+	now := time.Now()
+	isCtrl := true
+
+	oldRS := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "billing-api-rev1",
+			Namespace:   "prod",
+			Annotations: map[string]string{"deployment.kubernetes.io/revision": "1"},
+			OwnerReferences: []metav1.OwnerReference{
+				{Kind: "Deployment", Name: "billing-api", Controller: &isCtrl},
+			},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name:  "billing",
+							Image: "ghcr.io/acme/billing:v1.0.0",
+							Resources: corev1.ResourceRequirements{
+								Limits: corev1.ResourceList{
+									corev1.ResourceMemory: resource.MustParse("512Mi"),
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	newRS := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "billing-api-rev2",
+			Namespace:   "prod",
+			Annotations: map[string]string{"deployment.kubernetes.io/revision": "2"},
+			OwnerReferences: []metav1.OwnerReference{
+				{Kind: "Deployment", Name: "billing-api", Controller: &isCtrl},
+			},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name:  "billing",
+							Image: "ghcr.io/acme/billing:v1.0.1",
+							Resources: corev1.ResourceRequirements{
+								Limits: corev1.ResourceList{
+									corev1.ResourceMemory: resource.MustParse("256Mi"),
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	crashingPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "billing-api-rev2-abcde",
+			Namespace:         "prod",
+			CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
+			OwnerReferences: []metav1.OwnerReference{
+				{Kind: "ReplicaSet", Name: "billing-api-rev2", Controller: &isCtrl},
+			},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:   "node-1",
+			Containers: newRS.Spec.Template.Spec.Containers,
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{
+					Name:         "billing",
+					Image:        "ghcr.io/acme/billing:v1.0.1",
+					RestartCount: 3,
+					State: corev1.ContainerState{
+						Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"},
+					},
+					LastTerminationState: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{
+							ExitCode:   137,
+							Reason:     "OOMKilled",
+							FinishedAt: metav1.NewTime(now.Add(-1 * time.Minute)),
+						},
+					},
+				},
+			},
+		},
+	}
+
+	healthyPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "frontend-ok-1",
+			Namespace:         "prod",
+			CreationTimestamp: metav1.NewTime(now.Add(-1 * time.Hour)),
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "web", Ready: true, RestartCount: 0},
+			},
+		},
+	}
+
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "node-1",
+			Labels: map[string]string{"topology.kubernetes.io/zone": "us-east-1a"},
+		},
+		Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{
+				{Type: corev1.NodeReady, Status: corev1.ConditionTrue},
+			},
+		},
+	}
+
+	ev := &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{Name: "ev-1", Namespace: "prod"},
+		InvolvedObject: corev1.ObjectReference{
+			Kind:      "Pod",
+			Name:      crashingPod.Name,
+			Namespace: "prod",
+		},
+		Reason:        "OOMKilling",
+		Message:       "Memory cgroup out of memory",
+		Type:          corev1.EventTypeWarning,
+		LastTimestamp: metav1.NewTime(now.Add(-1 * time.Minute)),
+	}
+
+	cs := fake.NewSimpleClientset(oldRS, newRS, crashingPod, healthyPod, node, ev)
+	prov := &LiveProvider{
+		clientset: cs,
+		info:      model.ClusterInfo{Context: "test-ctx", Namespace: "prod"},
+	}
+
+	incidents, err := prov.ListIncidents(context.Background(), "prod")
+	if err != nil {
+		t.Fatalf("ListIncidents failed: %v", err)
+	}
+	if len(incidents) != 1 {
+		t.Fatalf("expected exactly 1 unhealthy incident (ignoring healthy pod), got %d", len(incidents))
+	}
+
+	inc := incidents[0]
+	if inc.WorkloadKind != "Deployment" || inc.WorkloadName != "billing-api" {
+		t.Errorf("expected Deployment/billing-api, got %s/%s", inc.WorkloadKind, inc.WorkloadName)
+	}
+	if inc.Badge != model.BadgeOOMKilled {
+		t.Errorf("expected OOMKilled badge, got %s", inc.Badge)
+	}
+	if inc.RevisionDiff == nil || len(inc.RevisionDiff.Changes) != 2 {
+		t.Fatalf("expected 2 revision diff changes (image + memory limit), got %+v", inc.RevisionDiff)
+	}
+	if inc.NodeInfo == nil || !inc.NodeInfo.Ready || inc.NodeInfo.Zone != "us-east-1a" {
+		t.Errorf("unexpected node info: %+v", inc.NodeInfo)
+	}
+}

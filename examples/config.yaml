@@ -1,0 +1,47 @@
+# Example wreckage configuration (~/.config/wreckage/config.yaml)
+# Generate a copy anytime with: wreckage --init-config
+
+sources:
+  # Always-available zero-instrumentation Kubernetes baseline
+  - name: kubernetes
+    type: kubernetes
+    enabled: true
+
+  # Optional: Prometheus / Alertmanager firing alerts
+  - name: prometheus
+    type: prometheus
+    enabled: false
+    url: http://localhost:9090
+    # headers:
+    #   Authorization: "Bearer ${PROM_TOKEN}"
+
+  # Optional: Grafana Loki aggregated critical error logs
+  - name: loki
+    type: loki
+    enabled: false
+    url: http://localhost:3100
+    options:
+      lookback: 15m
+
+  # Optional: Grafana Tempo / Jaeger errored & slow distributed traces
+  - name: tempo
+    type: tempo
+    enabled: false
+    url: http://localhost:3200
+    options:
+      min_duration: 500ms
+
+  # Optional: Plug in ANY external tool (Sentry, Datadog, PagerDuty, CloudWatch) via JSON stdin/stdout
+  - name: sentry-plugin
+    type: exec
+    enabled: false
+    command: ./examples/plugins/sample-sentry.sh
+
+agent:
+  # auto | anthropic | gemini | openai | ollama | claude-cli | opencode-cli | agy-cli | exec | demo
+  provider: auto
+  # model: claude-sonnet-4-20250514
+
+safety:
+  # Read-only by default. Elevate explicitly via --allow-actions or Ctrl+E in the TUI.
+  allow_actions: false

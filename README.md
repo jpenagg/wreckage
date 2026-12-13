@@ -112,10 +112,12 @@ kubectl -n wreckage-system port-forward svc/wreckage-server 8080:8080
 ./wrkg --server http://127.0.0.1:8080
 ```
 
-### 5. Non-interactive / scripting modes
+### 5. Non-interactive / agent & scripting modes
 ```bash
 ./wrkg --demo --list-sources
-./wrkg --demo --export checkout-api
+./wrkg --demo --json                             # full secret-redacted JSON snapshot
+./wrkg --demo --export checkout-api --json       # single service JSON crash bundle
+./wrkg --demo --export checkout-api              # single service Markdown triage report
 ./wrkg --demo --export search-api --ask "explain the trace bottleneck"
 ```
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/jpenagg/wreckage/internal/config"
 	"github.com/jpenagg/wreckage/internal/export"
 	"github.com/jpenagg/wreckage/internal/k8s"
+	"github.com/jpenagg/wreckage/internal/model"
 	"github.com/jpenagg/wreckage/internal/safety"
 	"github.com/jpenagg/wreckage/internal/server"
 	"github.com/jpenagg/wreckage/internal/source"
@@ -45,6 +47,7 @@ func main() {
 		agentModel    string
 		allowActions  bool
 		reportMode    bool
+		jsonMode      bool
 		exportService string
 		askPrompt     string
 		listSources   bool
@@ -66,7 +69,8 @@ func main() {
 	flag.StringVar(&agentModel, "model", "", "Override AI model name")
 	flag.BoolVar(&allowActions, "allow-actions", false, "Start in ELEVATED mode (default is strictly READ-ONLY)")
 	flag.BoolVar(&reportMode, "report", false, "Print Markdown triage reports to stdout and exit (non-interactive)")
-	flag.StringVar(&exportService, "export", "", "Print Markdown triage report for a matching service/pod and exit")
+	flag.BoolVar(&jsonMode, "json", false, "Print secret-redacted JSON triage output to stdout and exit (agent/script friendly)")
+	flag.StringVar(&exportService, "export", "", "Print triage report for a matching service/pod and exit (Markdown, or JSON with --json)")
 	flag.StringVar(&askPrompt, "ask", "", "Ask the configured AI agent a one-shot question against the top/matching incident and exit")
 	flag.BoolVar(&listSources, "list-sources", false, "List configured sources and active agent backend, then exit")
 	flag.BoolVar(&showVersion, "version", false, "Print version and exit")
@@ -168,6 +172,16 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		snap, _ := reg.Collect(ctx, namespace)
+		if jsonMode {
+			raw, _ := json.MarshalIndent(map[string]any{
+				"agentBackend": agentBackend.Name(),
+				"safetyMode":   guard.Mode(),
+				"cluster":      reg.ContextInfo(),
+				"sources":      snap.Statuses,
+			}, "", "  ")
+			fmt.Println(string(raw))
+			return
+		}
 		fmt.Printf("Agent backend: %s\n", agentBackend.Name())
 		fmt.Printf("Safety mode:   %s\n", guard.Mode())
 		fmt.Println("Sources:")
@@ -191,8 +205,8 @@ func main() {
 		return
 	}
 
-	if reportMode || exportService != "" {
-		if err := runNonInteractiveReport(reg, namespace, exportService); err != nil {
+	if reportMode || jsonMode || exportService != "" {
+		if err := runNonInteractiveReport(reg, namespace, exportService, jsonMode); err != nil {
 			fmt.Fprintf(os.Stderr, "Error generating report: %v\n", err)
 			os.Exit(1)
 		}
@@ -286,7 +300,7 @@ func runServe(args []string) {
 	}
 }
 
-func runNonInteractiveReport(reg *source.Registry, namespace, filter string) error {
+func runNonInteractiveReport(reg *source.Registry, namespace, filter string, asJSON bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -294,29 +308,42 @@ func runNonInteractiveReport(reg *source.Registry, namespace, filter string) err
 	if err != nil && len(snap.Incidents) == 0 {
 		return err
 	}
-	if len(snap.Incidents) == 0 {
-		fmt.Println("No critical signals found.")
-		return nil
-	}
 
-	cluster := reg.ContextInfo()
-	matched := 0
+	var matched []model.Incident
 	for _, inc := range snap.Incidents {
 		if filter != "" &&
 			!strings.Contains(strings.ToLower(inc.CanonicalService()), strings.ToLower(filter)) &&
 			!strings.Contains(strings.ToLower(inc.PodName), strings.ToLower(filter)) {
 			continue
 		}
-		if matched > 0 {
+		matched = append(matched, inc)
+	}
+
+	if filter != "" && len(matched) == 0 {
+		return fmt.Errorf("no incident matched %q", filter)
+	}
+
+	if asJSON {
+		out, err := export.RenderJSON(reg.ContextInfo(), snap.FetchedAt, snap.Statuses, matched)
+		if err != nil {
+			return err
+		}
+		fmt.Print(out)
+		return nil
+	}
+
+	if len(matched) == 0 {
+		fmt.Println("No critical signals found.")
+		return nil
+	}
+
+	cluster := reg.ContextInfo()
+	for i, inc := range matched {
+		if i > 0 {
 			fmt.Println("---")
 			fmt.Println()
 		}
 		fmt.Print(export.RenderMarkdown(inc, cluster))
-		matched++
-	}
-
-	if filter != "" && matched == 0 {
-		return fmt.Errorf("no incident matched %q", filter)
 	}
 	return nil
 }

@@ -23,6 +23,9 @@ test:
 smoke-cli: build
 	$(BINARY) --version
 	$(BINARY) --demo --list-sources
+	$(BINARY) --demo --list-sources --json | grep -q '"safetyMode": "RO"'
+	$(BINARY) --demo --json | grep -q '"checkout-api"'
+	$(BINARY) --demo --export checkout-api --json | grep -q '"OOMKilled"'
 	$(BINARY) --demo --export checkout-api | grep -q "Memory limit lowered"
 	$(BINARY) --demo --export search-api --ask "explain the trace bottleneck" | grep -q "opensearch"
 

@@ -1616,11 +1616,21 @@ func (m Model) renderAgentPane(width, height int) string {
 	if m.agentLayout == agentZoomed {
 		zoomHint = "[z] split"
 	}
+	isTypingAI := m.focus == focusAgent && m.promptInput.Focused()
 	rightParts := []string{}
-	if actionCount > 0 {
-		rightParts = append(rightParts, styleWarning.Render(fmt.Sprintf("[x] %d", actionCount)))
+	if isTypingAI {
+		if m.agentLayout == agentZoomed {
+			rightParts = append(rightParts, styleMuted.Render("[Ctrl+A] fold"))
+		} else {
+			rightParts = append(rightParts, styleMuted.Render("[Ctrl+A] zoom"))
+		}
+		rightParts = append(rightParts, styleMuted.Render("[Ctrl+P] AI"), styleMuted.Render("[Esc] exit"))
+	} else {
+		if actionCount > 0 {
+			rightParts = append(rightParts, styleWarning.Render(fmt.Sprintf("[x] %d", actionCount)))
+		}
+		rightParts = append(rightParts, styleMuted.Render("[A] AI"), styleMuted.Render(zoomHint))
 	}
-	rightParts = append(rightParts, styleMuted.Render("[A] AI"), styleMuted.Render(zoomHint))
 	rightHdr := strings.Join(rightParts, " ")
 
 	hdrGap := maxInt(1, innerW-lipgloss.Width(leftHdr)-lipgloss.Width(rightHdr))
@@ -1629,7 +1639,7 @@ func (m Model) renderAgentPane(width, height int) string {
 	spacer := lipgloss.NewStyle().Width(innerW).Background(colorBgPanel).Render("")
 
 	convo := m.agentViewport.View()
-	promptBox := m.renderShadedPromptBar(innerW, m.focus == focusAgent && m.promptInput.Focused(), inc, hasInc, true)
+	promptBox := m.renderShadedPromptBar(innerW, isTypingAI, inc, hasInc, true)
 
 	// Consistent rhythm matching Inbox & Evidence: header -> divider -> (blank row) -> chat -> blank row -> shaded prompt box.
 	var topParts []string
@@ -1682,17 +1692,34 @@ func (m Model) renderFooter() string {
 	availW := maxInt(20, m.width-2*padX)
 
 	var raw string
-	if m.toast != "" {
+	switch {
+	case m.toast != "":
 		if m.toastErr {
 			raw = styleToastErr.Render(" " + truncate(m.toast, availW-2) + " ")
 		} else {
 			raw = styleToast.Render(" " + truncate(m.toast, availW-2) + " ")
 		}
-	} else if m.focus == focusAgent && m.promptInput.Focused() {
-		raw = styleAccent.Render("AI PROMPT: ") + styleFooter.Render(truncate("Enter send · Ctrl+A zoom · ↑/↓ scroll chat · Esc or Tab back to signals", maxInt(10, availW-11)))
-	} else {
-		hints := "Space commands · j/k signals · Tab switch pane · 1-6 tabs · a ask AI · z zoom · A connect AI · x actions · ? help · q quit"
-		raw = styleFooter.Render(truncate(hints, availW))
+	case m.filtering:
+		label := "FILTER: "
+		raw = styleAccent.Render(label) + styleFooter.Render(truncate("Type to match · Enter apply · Esc clear", maxInt(10, availW-len(label))))
+	case m.focus == focusAgent && m.promptInput.Focused():
+		label := "AI PROMPT: "
+		raw = styleAccent.Render(label) + styleFooter.Render(truncate("Enter send · ↑/↓ scroll chat · Ctrl+A zoom · Ctrl+P switch AI · Esc/Tab signals", maxInt(10, availW-len(label))))
+	case m.focus == focusDetail:
+		label := "EVIDENCE: "
+		hints := "j/k scroll · g/G top/end · h/l or 1-6 tabs · a ask AI · x actions · Space commands · Esc signals"
+		if m.activeTab == tabLogs {
+			if inc, ok := m.currentIncident(); ok && inc.PodName != "" && inc.ContainerName != "" {
+				hints = "j/k scroll · p prev/curr logs · f errors only · 1-6 tabs · a ask AI · Esc signals"
+			} else {
+				hints = "j/k scroll · f errors only · 1-6 tabs · a ask AI · Esc signals"
+			}
+		}
+		raw = styleAccent.Render(label) + styleFooter.Render(truncate(hints, maxInt(10, availW-len(label))))
+	default:
+		label := "SIGNALS: "
+		hints := "j/k select · Enter inspect · / filter · 1-6 tabs · a ask AI · x actions · Space commands · ? help · q quit"
+		raw = styleAccent.Render(label) + styleFooter.Render(truncate(hints, maxInt(10, availW-len(label))))
 	}
 	row := lipgloss.NewStyle().
 		Width(m.width).

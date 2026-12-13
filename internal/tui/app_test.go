@@ -55,6 +55,25 @@ func TestTUIv2MultiSourceAgentAndSafetyWorkflow(t *testing.T) {
 		t.Fatalf("expected checkout-api and full OOMKilled x5 badge in inbox")
 	}
 
+	// Verify context-aware footer changes accurately across SIGNALS, EVIDENCE, FILTER, and AI PROMPT focus states.
+	if !strings.Contains(view, "SIGNALS:") || !strings.Contains(view, "j/k select") {
+		t.Fatalf("expected SIGNALS footer when inbox focused")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if !strings.Contains(m.View(), "EVIDENCE:") || !strings.Contains(m.View(), "j/k scroll") {
+		t.Fatalf("expected EVIDENCE footer with j/k scroll when evidence focused")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	m = updated.(Model)
+	if !strings.Contains(m.View(), "FILTER:") {
+		t.Fatalf("expected FILTER footer when filtering")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+
 	// Switch through all 6 evidence tabs and check fit.
 	for _, key := range []string{"1", "2", "3", "4", "5", "6"} {
 		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})

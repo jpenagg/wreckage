@@ -148,7 +148,11 @@ func renderLogsAndErrorsTab(inc model.Incident, errorsOnly bool, loading bool, w
 		styleAccent.Render(strings.ToUpper(sourceLabel)),
 		filterTag,
 	))
-	b.WriteString(styleMuted.Render("Press [p] previous/current logs · [f] errors-only filter") + "\n\n")
+	if inc.PodName != "" && inc.ContainerName != "" {
+		b.WriteString(styleMuted.Render("Press [p] previous/current logs · [f] errors-only filter") + "\n\n")
+	} else {
+		b.WriteString(styleMuted.Render("Press [f] errors-only filter") + "\n\n")
+	}
 
 	if loading {
 		b.WriteString(styleMuted.Render("Fetching logs..."))

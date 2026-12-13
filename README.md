@@ -59,13 +59,18 @@ During an incident, `k9s` and `kubectl` make you hop across Pods, Events, `--pre
 ## Quick Start
 
 ### Install
-Download a pre-built binary from [**GitHub Releases**](https://github.com/jpenagg/wreckage/releases), or install via Go:
 
+**Homebrew (macOS & Linux):**
+```bash
+brew install jpenagg/tap/wrkg
+```
+
+**Go:**
 ```bash
 go install github.com/jpenagg/wreckage/cmd/wrkg@latest
 ```
 
-Or build from source:
+**Pre-built binaries:** download directly from [**GitHub Releases**](https://github.com/jpenagg/wreckage/releases), or build from source:
 
 ```bash
 git clone https://github.com/jpenagg/wreckage.git

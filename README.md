@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" alt="wreckage logo" width="96" height="96" />
 </p>
 
-<h1 align="center">wreckage (<code>wrkg</code>)</h1>
+<h1 align="center">wreckage</h1>
 
 <p align="center">
   <strong>Read-only SRE incident triage workbench for your terminal</strong><br />
@@ -34,7 +34,7 @@ During an incident, `k9s` and `kubectl` make you hop across Pods, Events, `--pre
 
 ### How is this different from `k9s`?
 
-| | `k9s` | `wreckage` (`wrkg`) |
+| | `k9s` | `wreckage` |
 | --- | --- | --- |
 | Primary job | Cluster resource browser & editor | Automated incident triage lens |
 | Signal scope | Kubernetes objects | K8s + Prometheus + Loki + Tempo + custom plugins |

@@ -246,6 +246,45 @@ func TestLiveProviderCollapsesMultiReplicaCrashAndSkipsUnusedLists(t *testing.T)
 	}
 }
 
+func TestLiveProviderTracksInitContainerRestarts(t *testing.T) {
+	now := time.Now()
+	initCrashPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "db-migrate-1",
+			Namespace:         "prod",
+			CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
+		},
+		Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{{Name: "migrate", Image: "ghcr.io/acme/migrate:v1"}},
+			Containers:     []corev1.Container{{Name: "app", Image: "ghcr.io/acme/app:v1"}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			InitContainerStatuses: []corev1.ContainerStatus{{
+				Name:         "migrate",
+				RestartCount: 4,
+				State:        corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+				LastTerminationState: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error", FinishedAt: metav1.NewTime(now.Add(-30 * time.Second))},
+				},
+			}},
+		},
+	}
+
+	cs := fake.NewSimpleClientset(initCrashPod)
+	prov := &LiveProvider{clientset: cs}
+	incidents, err := prov.ListIncidents(context.Background(), "prod")
+	if err != nil {
+		t.Fatalf("ListIncidents failed: %v", err)
+	}
+	if len(incidents) != 1 {
+		t.Fatalf("expected 1 init-container crash incident, got %d", len(incidents))
+	}
+	if incidents[0].ContainerName != "migrate" || incidents[0].Restarts != 4 || incidents[0].LastRestartAt.IsZero() {
+		t.Fatalf("expected migrate init container with 4 restarts and non-zero LastRestartAt, got %+v", incidents[0])
+	}
+}
+
 func BenchmarkListIncidentsLargeCluster(b *testing.B) {
 	now := time.Now()
 	isCtrl := true

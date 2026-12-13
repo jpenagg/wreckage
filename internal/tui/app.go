@@ -109,6 +109,7 @@ type Model struct {
 	activeTab  detailTab
 	focus      focusPane
 	errorsOnly bool
+	wrapLogs   bool
 
 	loading     bool
 	logsLoading bool
@@ -668,7 +669,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			var cmd tea.Cmd
 			m.filterInput, cmd = m.filterInput.Update(msg)
 			m.applyFilter("")
+			m.resizeViewports()
 			m.syncAllViewports()
+			m.resetViewportPositions()
 			return m, cmd
 		}
 	}
@@ -837,6 +840,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.focus = focusInbox
 			}
+		} else if key == "esc" && m.focus == focusInbox && m.filterInput.Value() != "" {
+			m.filterInput.SetValue("")
+			m.applyFilter("")
+			m.resizeViewports()
+			m.syncAllViewports()
+			m.resetViewportPositions()
 		}
 		return m, nil
 	case "p":
@@ -850,6 +859,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "f":
 		m.errorsOnly = !m.errorsOnly
+		m.activeTab = tabLogs
+		m.viewport.GotoTop()
+		m.syncEvidenceViewport()
+		return m, nil
+	case "w":
+		m.wrapLogs = !m.wrapLogs
 		m.activeTab = tabLogs
 		m.viewport.GotoTop()
 		m.syncEvidenceViewport()
@@ -874,9 +889,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.focus == focusInbox {
 			if m.selected < len(m.filtered)-1 {
 				m.selected++
-				m.viewport.GotoTop()
 				m.resizeViewports()
 				m.syncAllViewports()
+				m.resetViewportPositions()
 			}
 		} else {
 			m.viewport.ScrollDown(1)
@@ -886,9 +901,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.focus == focusInbox {
 			if m.selected > 0 {
 				m.selected--
-				m.viewport.GotoTop()
 				m.resizeViewports()
 				m.syncAllViewports()
+				m.resetViewportPositions()
 			}
 		} else {
 			m.viewport.ScrollUp(1)
@@ -1122,15 +1137,18 @@ func (m Model) paneWidths() (leftW, rightW, gutterX int) {
 		gutterX = 2
 	}
 	leftW = m.width * 32 / 100
-	if leftW < 28 {
-		leftW = 28
+	if leftW < 22 {
+		leftW = 22
 	}
 	if leftW > 46 {
 		leftW = 46
 	}
+	if leftW > m.width/2-1 {
+		leftW = maxInt(16, m.width/2-1)
+	}
 	rightW = m.width - leftW - gutterX
-	if rightW < 30 {
-		rightW = 30
+	if rightW < 20 {
+		rightW = maxInt(16, m.width-leftW-gutterX)
 	}
 	return leftW, rightW, gutterX
 }
@@ -1208,6 +1226,15 @@ func (m *Model) syncAllViewports() {
 	m.syncAgentViewport()
 }
 
+func (m *Model) resetViewportPositions() {
+	m.viewport.GotoTop()
+	if inc, ok := m.currentIncident(); ok && len(m.chats[inc.ID]) > 0 {
+		m.agentViewport.GotoBottom()
+	} else {
+		m.agentViewport.GotoTop()
+	}
+}
+
 func (m *Model) syncEvidenceViewport() {
 	inc, ok := m.currentIncident()
 	if !ok {
@@ -1220,7 +1247,7 @@ func (m *Model) syncEvidenceViewport() {
 	case tabDiff:
 		content = renderWhatChangedTab(inc, innerW)
 	case tabLogs:
-		content = renderLogsAndErrorsTab(inc, m.errorsOnly, m.logsLoading, innerW)
+		content = renderLogsAndErrorsTab(inc, m.errorsOnly, m.wrapLogs, m.logsLoading, innerW)
 	case tabTraces:
 		content = renderTracesTab(inc, innerW)
 	case tabAlerts:
@@ -1369,8 +1396,8 @@ func (m Model) renderInboxPane(width, height int) string {
 	roomy := m.isRoomy()
 	panel := makePanelStyle(m.focus == focusInbox, false, roomy)
 	padX, padY := m.panelChrome()
-	innerW := maxInt(18, width-padX)
-	innerH := maxInt(6, height-padY)
+	innerW := maxInt(10, width-padX)
+	innerH := maxInt(4, height-padY)
 
 	var topLines []string
 	title := styleBright.Render(truncate(fmt.Sprintf("Critical Signals (%d)", len(m.filtered)), innerW))
@@ -1393,14 +1420,14 @@ func (m Model) renderInboxPane(width, height int) string {
 
 	var itemLines []string
 	if m.loading && len(m.incidents) == 0 {
-		itemLines = append(itemLines, m.spinner.View()+" Polling sources...")
+		itemLines = append(itemLines, truncate(m.spinner.View()+" Polling...", innerW))
 	} else if m.loadErr != "" {
-		itemLines = append(itemLines, styleCritical.Render("Source error:"), lipgloss.NewStyle().Foreground(colorText).Width(innerW).Render(m.loadErr))
+		itemLines = append(itemLines, styleCritical.Render(truncate("Source error:", innerW)), lipgloss.NewStyle().Foreground(colorText).Width(innerW).Render(truncate(m.loadErr, innerW*2)))
 	} else if len(m.filtered) == 0 {
 		if len(m.incidents) == 0 {
-			itemLines = append(itemLines, styleSuccess.Render("All signals nominal!"), styleMuted.Render("Press [n] namespace or [r] refresh."))
+			itemLines = append(itemLines, styleSuccess.Render(truncate("All signals nominal!", innerW)), styleMuted.Render(truncate("Press [n] ns or [r] refresh", innerW)))
 		} else {
-			itemLines = append(itemLines, styleMuted.Render("No signals match filter."))
+			itemLines = append(itemLines, styleMuted.Render(truncate("No signals match filter.", innerW)))
 		}
 	} else {
 		rowStride := 2
@@ -1436,8 +1463,11 @@ func (m Model) renderInboxPane(width, height int) string {
 			if inc.Restarts > 0 {
 				badgeTxt = fmt.Sprintf("%s x%d", badgeTxt, inc.Restarts)
 			}
+			// Guard against narrow terminals so line1 never wraps onto 2 rows.
+			maxBadge := maxInt(4, innerW/2-1)
+			badgeTxt = truncate(badgeTxt, maxBadge)
 
-			nameMax := maxInt(6, innerW-len([]rune(badgeTxt))-5)
+			nameMax := maxInt(1, innerW-4-len([]rune(badgeTxt))-1)
 			name := truncate(inc.CanonicalService(), nameMax)
 			gap := maxInt(1, innerW-4-len([]rune(name))-len([]rune(badgeTxt)))
 
@@ -1449,13 +1479,14 @@ func (m Model) renderInboxPane(width, height int) string {
 				ageTime = inc.PodCreatedAt
 			}
 			ageTxt := formatAge(ageTime)
-			if ageTxt != "-" {
+			if ageTxt != "-" && innerW >= 24 {
 				ageTxt += " ago"
 			}
+			ageTxt = truncate(ageTxt, maxInt(3, innerW/3))
 
 			srcTag := strings.Join(inc.Sources, "+")
 			subRaw := fmt.Sprintf("%s · %s", emptyOrDash(inc.Namespace), srcTag)
-			subLeftMax := maxInt(6, innerW-4-len([]rune(ageTxt))-2)
+			subLeftMax := maxInt(1, innerW-4-len([]rune(ageTxt))-1)
 			subLeft := truncate(subRaw, subLeftMax)
 			subGap := maxInt(1, innerW-4-len([]rune(subLeft))-len([]rune(ageTxt)))
 
@@ -1552,13 +1583,14 @@ func (m Model) renderEvidencePane(width, height int) string {
 	roomy := m.isRoomy()
 	panel := makePanelStyle(m.focus == focusDetail, false, roomy)
 	padX, padY := m.panelChrome()
-	innerW := maxInt(24, width-padX)
+	innerW := maxInt(12, width-padX)
 	innerH := maxInt(3, height-padY)
 
 	inc, ok := m.currentIncident()
 	if !ok {
+		msg := styleMuted.Width(innerW).Align(lipgloss.Center).Render("Select a critical signal to inspect correlated diffs, logs, traces, and alerts.")
 		empty := lipgloss.Place(innerW, innerH, lipgloss.Center, lipgloss.Center,
-			styleMuted.Render("Select a critical signal to inspect correlated diffs, logs, traces, and alerts."),
+			msg,
 			lipgloss.WithWhitespaceBackground(colorBgPanel),
 		)
 		return paintSolidBg(panel.Width(width-2).Height(height-2).Render(fitInnerHeight(empty, innerH)), ansiBgPanel)
@@ -1647,7 +1679,7 @@ func (m Model) renderAgentPane(width, height int) string {
 	// Compact 1-line bar mode (when split on a very short terminal)
 	if height <= 3 {
 		panel := makePanelStyle(m.focus == focusAgent, true, false)
-		innerW := maxInt(24, width-4)
+		innerW := maxInt(12, width-4)
 		tag := styleAgentBadge.Render("AI")
 		if m.focus == focusAgent && m.promptInput.Focused() {
 			bar := m.renderShadedPromptBar(innerW, true, inc, hasInc, false)
@@ -1671,7 +1703,7 @@ func (m Model) renderAgentPane(width, height int) string {
 	// Expanded / Full-height AI conversation box
 	panel := makePanelStyle(m.focus == focusAgent, true, roomy)
 	padX, padY := m.panelChrome()
-	innerW := maxInt(24, width-padX)
+	innerW := maxInt(12, width-padX)
 	innerH := maxInt(5, height-padY)
 
 	agentName := "demo"
@@ -1798,15 +1830,18 @@ func (m Model) renderFooter() string {
 		hints := "j/k scroll · g/G top/end · h/l or 1-6 tabs · a ask AI · x actions · Space commands · Esc signals"
 		if m.activeTab == tabLogs {
 			if inc, ok := m.currentIncident(); ok && inc.PodName != "" && inc.ContainerName != "" {
-				hints = "j/k scroll · p prev/curr logs · f errors only · 1-6 tabs · a ask AI · Esc signals"
+				hints = "j/k scroll · p prev/curr · f errors · w wrap · 1-6 tabs · a ask AI · Esc signals"
 			} else {
-				hints = "j/k scroll · f errors only · 1-6 tabs · a ask AI · Esc signals"
+				hints = "j/k scroll · f errors · w wrap · 1-6 tabs · a ask AI · Esc signals"
 			}
 		}
 		raw = styleAccent.Render(label) + styleFooter.Render(truncate(hints, maxInt(10, availW-len(label))))
 	default:
 		label := "SIGNALS: "
 		hints := "j/k select · Enter inspect · / filter · 1-6 tabs · a ask AI · x actions · Space commands · ? help · q quit"
+		if m.filterInput.Value() != "" {
+			hints = "j/k select · Esc clear filter · Enter inspect · 1-6 tabs · a ask AI · Space commands · q quit"
+		}
 		raw = styleAccent.Render(label) + styleFooter.Render(truncate(hints, maxInt(10, availW-len(label))))
 	}
 	row := lipgloss.NewStyle().

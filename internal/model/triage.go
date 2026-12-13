@@ -51,10 +51,10 @@ const (
 
 // ClusterInfo describes the active runtime target.
 type ClusterInfo struct {
-	Context   string
-	Cluster   string
-	Namespace string // empty means all namespaces
-	Demo      bool
+	Context   string `json:"context,omitempty"`
+	Cluster   string `json:"cluster,omitempty"`
+	Namespace string `json:"namespace,omitempty"` // empty means all namespaces
+	Demo      bool   `json:"demo,omitempty"`
 }
 
 // SourceStatus reports the health and capabilities of a configured signal source.

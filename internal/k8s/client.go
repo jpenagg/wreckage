@@ -55,6 +55,9 @@ func NewLiveProvider(opts ClientOptions) (*LiveProvider, error) {
 	info := model.ClusterInfo{}
 
 	if err != nil {
+		if opts.Kubeconfig != "" {
+			return nil, fmt.Errorf("loading kubeconfig %q: %w", opts.Kubeconfig, err)
+		}
 		// Fall back to in-cluster config if running inside a pod.
 		inClusterCfg, inErr := rest.InClusterConfig()
 		if inErr != nil {
@@ -315,15 +318,19 @@ func podWorkloadGroupKey(pod *corev1.Pod) string {
 func podUrgencyScore(pod *corev1.Pod) (int32, int64) {
 	var restarts int32
 	var latestUnix int64
-	for i := range pod.Status.ContainerStatuses {
-		cs := &pod.Status.ContainerStatuses[i]
-		restarts += cs.RestartCount
-		if term := cs.LastTerminationState.Terminated; term != nil && !term.FinishedAt.IsZero() {
-			if u := term.FinishedAt.Unix(); u > latestUnix {
-				latestUnix = u
+	scan := func(list []corev1.ContainerStatus) {
+		for i := range list {
+			cs := &list[i]
+			restarts += cs.RestartCount
+			if term := cs.LastTerminationState.Terminated; term != nil && !term.FinishedAt.IsZero() {
+				if u := term.FinishedAt.Unix(); u > latestUnix {
+					latestUnix = u
+				}
 			}
 		}
 	}
+	scan(pod.Status.InitContainerStatuses)
+	scan(pod.Status.ContainerStatuses)
 	return restarts, latestUnix + int64(restarts)*10
 }
 
@@ -349,7 +356,10 @@ func (p *LiveProvider) buildIncident(
 
 	var restarts int32
 	var lastRestart time.Time
-	for _, cs := range pod.Status.ContainerStatuses {
+	allStatuses := make([]corev1.ContainerStatus, 0, len(pod.Status.InitContainerStatuses)+len(pod.Status.ContainerStatuses))
+	allStatuses = append(allStatuses, pod.Status.InitContainerStatuses...)
+	allStatuses = append(allStatuses, pod.Status.ContainerStatuses...)
+	for _, cs := range allStatuses {
 		restarts += cs.RestartCount
 		if term := cs.LastTerminationState.Terminated; term != nil && !term.FinishedAt.IsZero() {
 			if term.FinishedAt.Time.After(lastRestart) {

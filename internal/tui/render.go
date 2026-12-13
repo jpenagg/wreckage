@@ -120,7 +120,7 @@ func renderWhatChangedTab(inc model.Incident, width int) string {
 	return b.String()
 }
 
-func renderLogsAndErrorsTab(inc model.Incident, errorsOnly bool, loading bool, width int) string {
+func renderLogsAndErrorsTab(inc model.Incident, errorsOnly, wrapLines, loading bool, width int) string {
 	var b strings.Builder
 
 	if len(inc.ErrorClusters) > 0 {
@@ -143,15 +143,20 @@ func renderLogsAndErrorsTab(inc model.Incident, errorsOnly bool, loading bool, w
 	if errorsOnly {
 		filterTag = styleCritical.Render("errors & warnings only")
 	}
-	b.WriteString(fmt.Sprintf("Logs: %s  ·  Source: %s  ·  Filter: %s\n",
+	wrapTag := styleMuted.Render("truncate")
+	if wrapLines {
+		wrapTag = styleCyan.Render("wrap")
+	}
+	b.WriteString(fmt.Sprintf("Logs: %s  ·  Source: %s  ·  Filter: %s  ·  Lines: %s\n",
 		styleBright.Render(emptyOrDash(inc.Logs.Container)),
 		styleAccent.Render(strings.ToUpper(sourceLabel)),
 		filterTag,
+		wrapTag,
 	))
 	if inc.PodName != "" && inc.ContainerName != "" {
-		b.WriteString(styleMuted.Render("Press [p] previous/current logs · [f] errors-only filter") + "\n\n")
+		b.WriteString(styleMuted.Render("Press [p] previous/current logs · [f] errors-only · [w] wrap lines") + "\n\n")
 	} else {
-		b.WriteString(styleMuted.Render("Press [f] errors-only filter") + "\n\n")
+		b.WriteString(styleMuted.Render("Press [f] errors-only · [w] wrap lines") + "\n\n")
 	}
 
 	if loading {
@@ -182,14 +187,30 @@ func renderLogsAndErrorsTab(inc model.Incident, errorsOnly bool, loading bool, w
 			ts = styleMuted.Render(l.Timestamp + " ")
 		}
 
-		text := truncate(l.Text, maxTextWidth)
+		lineStyle := lipgloss.NewStyle().Foreground(colorText)
 		switch l.Level {
 		case "error":
-			b.WriteString(num + ts + styleCritical.Render(text) + "\n")
+			lineStyle = styleCritical
 		case "warn":
-			b.WriteString(num + ts + styleWarning.Render(text) + "\n")
-		default:
-			b.WriteString(num + ts + lipgloss.NewStyle().Foreground(colorText).Render(text) + "\n")
+			lineStyle = styleWarning
+		}
+
+		if wrapLines {
+			wrapped := lipgloss.NewStyle().Width(maxTextWidth).Render(l.Text)
+			parts := strings.Split(wrapped, "\n")
+			for i, part := range parts {
+				if i == 0 {
+					b.WriteString(num + ts + lineStyle.Render(part) + "\n")
+				} else {
+					indent := strings.Repeat(" ", 4+len(l.Timestamp))
+					if l.Timestamp != "" {
+						indent += " "
+					}
+					b.WriteString(indent + lineStyle.Render(part) + "\n")
+				}
+			}
+		} else {
+			b.WriteString(num + ts + lineStyle.Render(truncate(l.Text, maxTextWidth)) + "\n")
 		}
 	}
 

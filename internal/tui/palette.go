@@ -28,8 +28,9 @@ func (m *Model) openPalette() {
 	items := []paletteCommand{
 		{ID: "ai-focus", Category: "AI", Title: "Focus per-signal AI prompt", Hint: "a"},
 		{ID: "ai-connect", Category: "AI", Title: "Connect or switch AI backend", Hint: "A"},
-		{ID: "ai-zoom", Category: "AI", Title: "Toggle AI box zoom", Hint: "z"},
-		{ID: "ai-cycle", Category: "AI", Title: "Cycle AI layout (Folded / Split / Zoomed)", Hint: "Ctrl+A"},
+		{ID: "zoom-evidence", Category: "Layout", Title: "Full-height Evidence / Signal box", Hint: "z"},
+		{ID: "zoom-ai", Category: "Layout", Title: "Full-height AI box", Hint: "Z"},
+		{ID: "zoom-split", Category: "Layout", Title: "Split view (Evidence + AI)", Hint: "Ctrl+A"},
 		{ID: "actions", Category: "Actions", Title: "Inspect, copy, or run proposed fixes", Hint: "x"},
 		{ID: "elevate", Category: "Safety", Title: elevateTitle, Hint: "Ctrl+E"},
 		{ID: "ns", Category: "Cluster", Title: "Switch namespace", Hint: "n"},
@@ -102,8 +103,12 @@ func (m Model) runPaletteCommand(item paletteCommand) (tea.Model, tea.Cmd) {
 	case "ai-focus":
 		if _, ok := m.currentIncident(); ok {
 			m.focus = focusAgent
-			if m.agentLayout == agentFolded && m.height >= 22 {
-				m.agentLayout = agentSplit
+			if m.rightLayout == layoutEvidenceFull {
+				if m.height >= 32 {
+					m.rightLayout = layoutSplit
+				} else {
+					m.rightLayout = layoutAgentFull
+				}
 				m.resizeViewports()
 				m.syncAllViewports()
 			}
@@ -112,16 +117,18 @@ func (m Model) runPaletteCommand(item paletteCommand) (tea.Model, tea.Cmd) {
 		}
 	case "ai-connect":
 		m.openAgentPicker()
-	case "ai-zoom":
-		if m.agentLayout == agentZoomed {
-			m.agentLayout = agentSplit
-		} else {
-			m.agentLayout = agentZoomed
-		}
+	case "zoom-evidence":
+		m.rightLayout = layoutEvidenceFull
 		m.resizeViewports()
 		m.syncAllViewports()
-	case "ai-cycle":
-		m.cycleAgentLayout()
+	case "zoom-ai":
+		m.rightLayout = layoutAgentFull
+		m.resizeViewports()
+		m.syncAllViewports()
+	case "zoom-split":
+		m.rightLayout = layoutSplit
+		m.resizeViewports()
+		m.syncAllViewports()
 	case "actions":
 		if inc, ok := m.currentIncident(); ok {
 			if len(inc.ProposedActions) == 0 {

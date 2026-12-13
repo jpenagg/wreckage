@@ -155,13 +155,20 @@ func TestTUIv2MultiSourceAgentAndSafetyWorkflow(t *testing.T) {
 		t.Fatal("expected Ctrl+E to drop privileges back to RO")
 	}
 
-	// Test zoom toggle (z) and Connect AI picker modal (A), asserting zero overflow.
+	// Test full-height Evidence (z) and full-height AI (Z) toggles, asserting zero overflow and intact bottom borders.
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("z")})
 	m = updated.(Model)
-	if m.agentLayout != agentZoomed {
-		t.Fatalf("expected agentZoomed on z, got %v", m.agentLayout)
+	if m.rightLayout != layoutEvidenceFull {
+		t.Fatalf("expected layoutEvidenceFull on z, got %v", m.rightLayout)
 	}
-	assertFitsTerminal(t, m.View(), 120, 36, "120x36 zoomed AI")
+	assertFitsTerminal(t, m.View(), 120, 36, "120x36 full evidence")
+
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Z")})
+	m = updated.(Model)
+	if m.rightLayout != layoutAgentFull {
+		t.Fatalf("expected layoutAgentFull on Z, got %v", m.rightLayout)
+	}
+	assertFitsTerminal(t, m.View(), 120, 36, "120x36 full AI")
 
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
 	m = updated.(Model)
@@ -191,9 +198,22 @@ func TestTUIv2MultiSourceAgentAndSafetyWorkflow(t *testing.T) {
 		t.Fatal("expected Tab from AI prompt to return focus to signals inbox")
 	}
 
-	// Compact 80x24 terminal fit check (auto-collapses agent drawer cleanly).
-	m.agentLayout = agentSplit
-	updated, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	m = updated.(Model)
-	assertFitsTerminal(t, m.View(), 80, 24, "80x24 compact")
+	// Laptop & compact terminal border-integrity check across all 3 layouts (no clipped bottom borders!).
+	for _, dim := range [][2]int{{110, 28}, {100, 26}, {80, 24}} {
+		for _, lay := range []rightLayout{layoutSplit, layoutEvidenceFull, layoutAgentFull} {
+			m.rightLayout = lay
+			updated, _ = m.Update(tea.WindowSizeMsg{Width: dim[0], Height: dim[1]})
+			m = updated.(Model)
+			v := m.View()
+			assertFitsTerminal(t, v, dim[0], dim[1], "laptop layout")
+			// Count bottom-right rounded corners: 2 in single-right-box mode, 3 in split mode.
+			wantCorners := 2
+			if m.rightLayout == layoutSplit {
+				wantCorners = 3
+			}
+			if got := strings.Count(v, "╯"); got != wantCorners {
+				t.Fatalf("clipped panel border at %dx%d (layout=%v): expected %d bottom corners ╯, got %d", dim[0], dim[1], m.rightLayout, wantCorners, got)
+			}
+		}
+	}
 }

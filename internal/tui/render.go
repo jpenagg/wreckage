@@ -11,7 +11,7 @@ import (
 	"github.com/jpenagg/wreckage/internal/model"
 )
 
-func renderDiagnosisBanner(inc model.Incident, width int, roomy bool) string {
+func renderDiagnosisBanner(inc model.Incident, width int, roomy bool, tight bool) string {
 	badgeStyle := styleBadgeInfo
 	switch inc.Severity {
 	case model.SeverityCritical:
@@ -50,19 +50,19 @@ func renderDiagnosisBanner(inc model.Incident, width int, roomy bool) string {
 
 	lines := []string{topLine, metaLine}
 	if inc.Diagnosis.LikelyCulprit != "" {
-		if roomy {
+		if roomy && !tight {
 			lines = append(lines, "")
 		}
 		culpritPrefix := styleWarning.Render("Likely culprit: ")
 		culpritText := truncate(inc.Diagnosis.LikelyCulprit, maxInt(16, width-lipgloss.Width(culpritPrefix)))
 		lines = append(lines, culpritPrefix+lipgloss.NewStyle().Foreground(colorBright).Render(culpritText))
 	}
-	if inc.Diagnosis.Summary != "" && width >= 64 {
+	if inc.Diagnosis.Summary != "" && width >= 64 && !tight {
 		lines = append(lines, lipgloss.NewStyle().Foreground(colorText).Width(maxInt(20, width)).Render(inc.Diagnosis.Summary))
 	}
 
 	box := styleDiagnosisBoxCompact
-	if roomy {
+	if roomy && !tight {
 		box = styleDiagnosisBox
 	}
 	return box.Width(maxInt(20, width)).Render(strings.Join(lines, "\n"))

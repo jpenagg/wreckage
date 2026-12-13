@@ -157,7 +157,8 @@ Plugins receive `{"action":"list"|"enrich","namespace":"...","service":"..."}` o
 | `Tab` | Cycle focus: Signals → Evidence → AI Prompt → Signals |
 | `1` – `6` | `Diff` / `Logs` / `Traces` / `Alerts` / `Timeline` / `Node` |
 | `a` | Focus per-signal AI prompt (`Esc` or `Tab` returns to signals) |
-| `z` / `Ctrl+A` | Zoom AI box · cycle Folded / Split / Zoomed |
+| `z` / `Z` | Full-height Evidence box · Full-height AI box (ideal for laptops) |
+| `Ctrl+A` | Cycle right-column layout: Split → Full AI → Full Evidence |
 | `A` / `Ctrl+P` | Connect or switch AI backend live (no restart) |
 | `x` | Inspect, copy, or run proposed actions |
 | `Ctrl+E` | Elevate privileges (`RO` ↔ `ELEVATED`) |

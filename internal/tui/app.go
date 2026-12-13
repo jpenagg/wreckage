@@ -42,12 +42,12 @@ const (
 	focusAgent
 )
 
-type agentLayout int
+type rightLayout int
 
 const (
-	agentFolded agentLayout = iota
-	agentSplit
-	agentZoomed
+	layoutSplit rightLayout = iota
+	layoutEvidenceFull
+	layoutAgentFull
 )
 
 type snapshotLoadedMsg struct {
@@ -125,8 +125,8 @@ type Model struct {
 	filtering   bool
 	filterInput textinput.Model
 
-	// Embedded per-signal AI Agent box state
-	agentLayout    agentLayout
+	// Embedded per-signal AI Agent box & right-column vertical layout
+	rightLayout    rightLayout
 	agentPendingID string
 	agentStartedAt time.Time
 	agentStreamBuf string
@@ -219,7 +219,7 @@ func New(reg *source.Registry, backend agent.Backend, agentCfg config.AgentConfi
 		paletteInput:  pal,
 		viewport:      vp,
 		agentViewport: avp,
-		agentLayout:   agentSplit,
+		rightLayout:   layoutSplit,
 		chats:         make(map[string][]model.AgentMessage),
 	}
 }
@@ -334,8 +334,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		if m.height < 28 && m.agentLayout == agentSplit {
-			m.agentLayout = agentFolded
+		// On shorter laptop windows, default split cleanly to full-height Evidence so nothing feels cramped.
+		if m.height < 28 && m.rightLayout == layoutSplit {
+			m.rightLayout = layoutEvidenceFull
 		}
 		m.resizeViewports()
 		m.syncAllViewports()
@@ -617,10 +618,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.focus = focusInbox
 			return m, nil
 		case "ctrl+a":
-			m.cycleAgentLayout()
-			if m.agentLayout == agentFolded {
+			m.cycleRightLayout()
+			if m.rightLayout == layoutEvidenceFull {
 				m.promptInput.Blur()
-				m.focus = focusInbox
+				m.focus = focusDetail
 			}
 			return m, nil
 		case "up":
@@ -690,8 +691,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "a":
 		if _, ok := m.currentIncident(); ok {
 			m.focus = focusAgent
-			if m.agentLayout == agentFolded && m.height >= 22 {
-				m.agentLayout = agentSplit
+			if m.rightLayout == layoutEvidenceFull {
+				if m.height >= 32 {
+					m.rightLayout = layoutSplit
+				} else {
+					m.rightLayout = layoutAgentFull
+				}
 				m.resizeViewports()
 				m.syncAllViewports()
 			}
@@ -703,16 +708,35 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openAgentPicker()
 		return m, nil
 	case "z":
-		if m.agentLayout == agentZoomed {
-			m.agentLayout = agentSplit
+		// Zoom the active right-hand panel vertically to full height (or restore split).
+		if m.focus == focusAgent {
+			if m.rightLayout == layoutAgentFull {
+				m.rightLayout = layoutSplit
+			} else {
+				m.rightLayout = layoutAgentFull
+			}
 		} else {
-			m.agentLayout = agentZoomed
+			if m.rightLayout == layoutEvidenceFull {
+				m.rightLayout = layoutSplit
+			} else {
+				m.rightLayout = layoutEvidenceFull
+			}
+		}
+		m.resizeViewports()
+		m.syncAllViewports()
+		return m, nil
+	case "Z":
+		// Direct toggle for full-height AI box from anywhere.
+		if m.rightLayout == layoutAgentFull {
+			m.rightLayout = layoutSplit
+		} else {
+			m.rightLayout = layoutAgentFull
 		}
 		m.resizeViewports()
 		m.syncAllViewports()
 		return m, nil
 	case "ctrl+a":
-		m.cycleAgentLayout()
+		m.cycleRightLayout()
 		return m, nil
 	case "x":
 		if inc, ok := m.currentIncident(); ok {
@@ -746,6 +770,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "1", "2", "3", "4", "5", "6":
 		m.activeTab = detailTab(key[0] - '1')
+		if m.rightLayout == layoutAgentFull {
+			if m.height >= 32 {
+				m.rightLayout = layoutSplit
+			} else {
+				m.rightLayout = layoutEvidenceFull
+			}
+			m.resizeViewports()
+		}
 		m.viewport.GotoTop()
 		m.syncEvidenceViewport()
 		return m, nil
@@ -762,11 +794,20 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab":
 		switch m.focus {
 		case focusInbox:
+			if m.rightLayout == layoutAgentFull {
+				m.focus = focusAgent
+				m.promptInput.Focus()
+				return m, textinput.Blink
+			}
 			m.focus = focusDetail
 		case focusDetail:
 			m.focus = focusAgent
-			if m.agentLayout == agentFolded && m.height >= 22 {
-				m.agentLayout = agentSplit
+			if m.rightLayout == layoutEvidenceFull {
+				if m.height >= 32 {
+					m.rightLayout = layoutSplit
+				} else {
+					m.rightLayout = layoutAgentFull
+				}
 				m.resizeViewports()
 				m.syncAllViewports()
 			}
@@ -918,14 +959,14 @@ func (m Model) handleAgentPickerKey(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) cycleAgentLayout() {
-	switch m.agentLayout {
-	case agentFolded:
-		m.agentLayout = agentSplit
-	case agentSplit:
-		m.agentLayout = agentZoomed
+func (m *Model) cycleRightLayout() {
+	switch m.rightLayout {
+	case layoutSplit:
+		m.rightLayout = layoutAgentFull
+	case layoutAgentFull:
+		m.rightLayout = layoutEvidenceFull
 	default:
-		m.agentLayout = agentFolded
+		m.rightLayout = layoutSplit
 	}
 	m.resizeViewports()
 	m.syncAllViewports()
@@ -939,8 +980,12 @@ func (m Model) submitAgentPrompt(prompt string) (tea.Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
-	if m.agentLayout == agentFolded {
-		m.agentLayout = agentSplit
+	if m.rightLayout == layoutEvidenceFull {
+		if m.height >= 32 {
+			m.rightLayout = layoutSplit
+		} else {
+			m.rightLayout = layoutAgentFull
+		}
 		m.resizeViewports()
 	}
 	history := append([]model.AgentMessage{}, m.chats[inc.ID]...)
@@ -1092,28 +1137,35 @@ func (m Model) paneWidths() (leftW, rightW, gutterX int) {
 
 func (m Model) rightHeights() (evidenceH, agentH, gutterY int) {
 	bodyH := m.bodyHeight()
-	if m.isRoomy() {
-		gutterY = 1
-	}
-	usableH := maxInt(10, bodyH-gutterY)
 
-	if m.agentLayout == agentFolded || usableH < 20 {
-		agentH = 3 // compact 1-line bar inside rounded border
-		evidenceH = maxInt(7, usableH-agentH)
+	switch m.rightLayout {
+	case layoutEvidenceFull:
+		return bodyH, 0, 0
+	case layoutAgentFull:
+		return 0, bodyH, 0
+	default:
+		if m.isRoomy() {
+			gutterY = 1
+		}
+		usableH := maxInt(10, bodyH-gutterY)
+		// If screen is too short to cleanly fit two full bordered boxes, favor Evidence with a compact 3-line AI bar.
+		if usableH < 24 {
+			agentH = 3
+			evidenceH = maxInt(7, usableH-agentH)
+			return evidenceH, agentH, gutterY
+		}
+		if m.isRoomy() {
+			agentH = maxInt(14, minInt(18, usableH*42/100))
+		} else {
+			agentH = maxInt(11, minInt(14, usableH*40/100))
+		}
+		evidenceH = maxInt(10, usableH-agentH)
+		// Ensure exact sum so neither panel ever overflows bodyH.
+		if evidenceH+agentH > usableH {
+			agentH = maxInt(3, usableH-evidenceH)
+		}
 		return evidenceH, agentH, gutterY
 	}
-	if m.agentLayout == agentZoomed {
-		agentH = maxInt(14, usableH*60/100)
-		evidenceH = maxInt(8, usableH-agentH)
-		return evidenceH, agentH, gutterY
-	}
-	if m.isRoomy() {
-		agentH = maxInt(14, minInt(18, usableH*42/100))
-	} else {
-		agentH = maxInt(11, minInt(14, usableH*40/100))
-	}
-	evidenceH = maxInt(8, usableH-agentH)
-	return evidenceH, agentH, gutterY
 }
 
 func (m *Model) resizeViewports() {
@@ -1126,23 +1178,28 @@ func (m *Model) resizeViewports() {
 	evidenceH, agentH, _ := m.rightHeights()
 	roomy := m.isRoomy()
 
-	evInnerH := maxInt(4, evidenceH-padY)
-	diagH := 5
-	if inc, ok := m.currentIncident(); ok {
-		diagH = lipgloss.Height(renderDiagnosisBanner(inc, innerW, roomy))
+	if evidenceH > 0 {
+		evInnerH := maxInt(3, evidenceH-padY)
+		tight := evInnerH < 13
+		diagH := 4
+		if inc, ok := m.currentIncident(); ok {
+			diagH = lipgloss.Height(renderDiagnosisBanner(inc, innerW, roomy, tight))
+		}
+		tabH := lipgloss.Height(m.renderTabBar(innerW, tight))
+		m.viewport.Width = innerW
+		m.viewport.Height = maxInt(1, evInnerH-diagH-tabH)
 	}
-	tabH := lipgloss.Height(m.renderTabBar(innerW))
-	m.viewport.Width = innerW
-	m.viewport.Height = maxInt(2, evInnerH-diagH-tabH)
 
-	agInnerH := maxInt(1, agentH-padY)
-	// Fixed chrome inside expanded AI panel: header(1) + divider(1) + topSpacer(0|1) + botSpacer(1) + promptBox(3)
-	fixedAI := 6
-	if roomy {
-		fixedAI = 7
+	if agentH > 3 {
+		agInnerH := maxInt(1, agentH-padY)
+		// Fixed chrome inside expanded AI panel: header(1) + divider(1) + topSpacer(0|1) + botSpacer(1) + promptBox(3)
+		fixedAI := 6
+		if roomy {
+			fixedAI = 7
+		}
+		m.agentViewport.Width = innerW
+		m.agentViewport.Height = maxInt(1, agInnerH-fixedAI)
 	}
-	m.agentViewport.Width = innerW
-	m.agentViewport.Height = maxInt(1, agInnerH-fixedAI)
 	m.promptInput.Width = maxInt(14, innerW-7) // room for "┃  " + "› " + cursor
 }
 
@@ -1442,7 +1499,7 @@ func (m Model) renderInboxPane(width, height int) string {
 
 	all := append(topLines, itemLines...)
 	all = append(all, sourcesFooter...)
-	rendered := panel.Width(width - 2).Height(height - 2).MaxHeight(height).Render(strings.Join(all, "\n"))
+	rendered := panel.Width(width - 2).Height(height - 2).Render(fitInnerHeight(strings.Join(all, "\n"), innerH))
 	return paintSolidBg(rendered, ansiBgPanel)
 }
 
@@ -1476,6 +1533,12 @@ func (m Model) renderSourcesFooter(width int) []string {
 
 func (m Model) renderRightColumn(width int) string {
 	evidenceH, agentH, gutterY := m.rightHeights()
+	if agentH == 0 {
+		return m.renderEvidencePane(width, evidenceH)
+	}
+	if evidenceH == 0 {
+		return m.renderAgentPane(width, agentH)
+	}
 	evPanel := m.renderEvidencePane(width, evidenceH)
 	agPanel := m.renderAgentPane(width, agentH)
 	if gutterY > 0 {
@@ -1490,7 +1553,7 @@ func (m Model) renderEvidencePane(width, height int) string {
 	panel := makePanelStyle(m.focus == focusDetail, false, roomy)
 	padX, padY := m.panelChrome()
 	innerW := maxInt(24, width-padX)
-	innerH := maxInt(4, height-padY)
+	innerH := maxInt(3, height-padY)
 
 	inc, ok := m.currentIncident()
 	if !ok {
@@ -1498,18 +1561,21 @@ func (m Model) renderEvidencePane(width, height int) string {
 			styleMuted.Render("Select a critical signal to inspect correlated diffs, logs, traces, and alerts."),
 			lipgloss.WithWhitespaceBackground(colorBgPanel),
 		)
-		return paintSolidBg(panel.Width(width-2).Height(height-2).MaxHeight(height).Render(empty), ansiBgPanel)
+		return paintSolidBg(panel.Width(width-2).Height(height-2).Render(fitInnerHeight(empty, innerH)), ansiBgPanel)
 	}
 
-	banner := renderDiagnosisBanner(inc, innerW, roomy)
-	tabs := m.renderTabBar(innerW)
+	tight := innerH < 13
+	banner := renderDiagnosisBanner(inc, innerW, roomy, tight)
+	tabs := m.renderTabBar(innerW, tight)
 	body := m.viewport.View()
 
-	rendered := panel.Width(width - 2).Height(height - 2).MaxHeight(height).Render(lipgloss.JoinVertical(lipgloss.Left, banner, tabs, body))
+	// Clamp inner content to EXACT innerH lines BEFORE applying rounded borders so the bottom border can NEVER be cut off.
+	innerContent := fitInnerHeight(lipgloss.JoinVertical(lipgloss.Left, banner, tabs, body), innerH)
+	rendered := panel.Width(width - 2).Height(height - 2).Render(innerContent)
 	return paintSolidBg(rendered, ansiBgPanel)
 }
 
-func (m Model) renderTabBar(width int) string {
+func (m Model) renderTabBar(width int, tight bool) string {
 	inc, hasInc := m.currentIncident()
 	labels := []string{"[1] Diff", "[2] Logs", "[3] Traces", "[4] Alerts", "[5] Time", "[6] Node"}
 	if width < 72 {
@@ -1547,17 +1613,24 @@ func (m Model) renderTabBar(width int) string {
 	}
 
 	bar := strings.Join(rendered, " ")
-	topRow := bar
+	var rightBits []string
 	if m.viewport.TotalLineCount() > m.viewport.Height {
-		pct := styleMuted.Render(fmt.Sprintf("%3.0f%%", m.viewport.ScrollPercent()*100))
-		if lipgloss.Width(bar)+lipgloss.Width(pct)+1 <= width {
-			gap := maxInt(1, width-lipgloss.Width(bar)-lipgloss.Width(pct))
-			topRow = bar + strings.Repeat(" ", gap) + pct
-		}
+		rightBits = append(rightBits, styleMuted.Render(fmt.Sprintf("%3.0f%%", m.viewport.ScrollPercent()*100)))
+	}
+	if m.rightLayout == layoutEvidenceFull {
+		rightBits = append(rightBits, styleMuted.Render("[z] split"))
+	} else if width >= 74 {
+		rightBits = append(rightBits, styleMuted.Render("[z] full"))
+	}
+	rightStr := strings.Join(rightBits, " ")
+	topRow := bar
+	if rightStr != "" && lipgloss.Width(bar)+lipgloss.Width(rightStr)+1 <= width {
+		gap := maxInt(1, width-lipgloss.Width(bar)-lipgloss.Width(rightStr))
+		topRow = bar + strings.Repeat(" ", gap) + rightStr
 	}
 	divider := lipgloss.NewStyle().Foreground(colorSubtle).Render(strings.Repeat("─", maxInt(1, width)))
 	out := lipgloss.NewStyle().MaxWidth(width).Render(topRow) + "\n" + divider
-	if m.isRoomy() {
+	if m.isRoomy() && !tight {
 		out += "\n"
 	}
 	return out
@@ -1571,34 +1644,35 @@ func (m Model) renderAgentPane(width, height int) string {
 		actionCount = len(inc.ProposedActions)
 	}
 
-	// Compact 1-line folded bar mode (always compact padding)
+	// Compact 1-line bar mode (when split on a very short terminal)
 	if height <= 3 {
 		panel := makePanelStyle(m.focus == focusAgent, true, false)
 		innerW := maxInt(24, width-4)
 		tag := styleAgentBadge.Render("AI")
 		if m.focus == focusAgent && m.promptInput.Focused() {
 			bar := m.renderShadedPromptBar(innerW, true, inc, hasInc, false)
-			return panel.Width(width - 2).Height(height - 2).MaxHeight(height).Render(bar)
+			return panel.Width(width - 2).Height(height - 2).Render(bar)
 		}
-		hint := "Press [a] to ask agent"
+		hint := "Press [a] to ask · [Z] full-height AI"
 		if hasInc {
-			hint = fmt.Sprintf("Press [a] to ask about %s · [Space] commands", inc.CanonicalService())
+			hint = fmt.Sprintf("Press [a] to ask about %s · [Z] full AI", inc.CanonicalService())
 		}
 		rightHint := ""
 		if actionCount > 0 {
-			rightHint = styleWarning.Render(fmt.Sprintf("[x] %d actions", actionCount))
+			rightHint = styleWarning.Render(fmt.Sprintf("[x] %d", actionCount))
 		}
 		left := tag + " " + lipgloss.NewStyle().Foreground(colorMuted).Background(colorBgPrompt).Render(truncate(hint, maxInt(10, innerW-lipgloss.Width(tag)-lipgloss.Width(rightHint)-2)))
 		gap := maxInt(1, innerW-lipgloss.Width(left)-lipgloss.Width(rightHint))
 		barContent := lipgloss.NewStyle().Width(innerW).MaxWidth(innerW).Background(colorBgPrompt).Render(left + strings.Repeat(" ", gap) + rightHint)
 		barContent = paintSolidBg(barContent, ansiBgPrompt)
-		return panel.Width(width - 2).Height(height - 2).MaxHeight(height).Render(barContent)
+		return panel.Width(width - 2).Height(height - 2).Render(barContent)
 	}
 
-	// Expanded / Zoomed conversation box
+	// Expanded / Full-height AI conversation box
 	panel := makePanelStyle(m.focus == focusAgent, true, roomy)
-	padX, _ := m.panelChrome()
+	padX, padY := m.panelChrome()
 	innerW := maxInt(24, width-padX)
+	innerH := maxInt(5, height-padY)
 
 	agentName := "demo"
 	if m.agentBackend != nil {
@@ -1606,23 +1680,25 @@ func (m Model) renderAgentPane(width, height int) string {
 	}
 	leftHdr := styleAgentBadge.Render("AI") + " " + styleBright.Render(truncate(agentName, 22))
 	if hasInc {
-		if msgCount := len(m.chats[inc.ID]); msgCount > 0 {
+		if m.rightLayout == layoutAgentFull {
+			leftHdr += " " + styleMuted.Render("· "+inc.CanonicalService()+" ("+string(inc.Badge)+")")
+		} else if msgCount := len(m.chats[inc.ID]); msgCount > 0 {
 			leftHdr += " " + styleCyan.Render(fmt.Sprintf("(%d msgs)", msgCount))
 		} else if len(inc.Sources) > 0 {
 			leftHdr += " " + styleMuted.Render("attached:"+strings.Join(inc.Sources, "+"))
 		}
 	}
-	zoomHint := "[z] zoom"
-	if m.agentLayout == agentZoomed {
-		zoomHint = "[z] split"
+	zoomHint := "[Z] full"
+	if m.rightLayout == layoutAgentFull {
+		zoomHint = "[Z] split"
 	}
 	isTypingAI := m.focus == focusAgent && m.promptInput.Focused()
 	rightParts := []string{}
 	if isTypingAI {
-		if m.agentLayout == agentZoomed {
-			rightParts = append(rightParts, styleMuted.Render("[Ctrl+A] fold"))
+		if m.rightLayout == layoutAgentFull {
+			rightParts = append(rightParts, styleMuted.Render("[Ctrl+A] evidence"))
 		} else {
-			rightParts = append(rightParts, styleMuted.Render("[Ctrl+A] zoom"))
+			rightParts = append(rightParts, styleMuted.Render("[Ctrl+A] full"))
 		}
 		rightParts = append(rightParts, styleMuted.Render("[Ctrl+P] AI"), styleMuted.Render("[Esc] exit"))
 	} else {
@@ -1650,9 +1726,21 @@ func (m Model) renderAgentPane(width, height int) string {
 	topParts = append(topParts, convo, spacer)
 
 	topBlock := paintSolidBg(lipgloss.JoinVertical(lipgloss.Left, topParts...), ansiBgPanel)
-	return panel.Width(width - 2).Height(height - 2).MaxHeight(height).Render(
-		lipgloss.JoinVertical(lipgloss.Left, topBlock, promptBox),
-	)
+	inner := fitInnerHeight(lipgloss.JoinVertical(lipgloss.Left, topBlock, promptBox), innerH)
+	return panel.Width(width - 2).Height(height - 2).Render(inner)
+}
+
+// fitInnerHeight guarantees inner panel content never exceeds targetH lines so Lip Gloss
+// never clips a panel's bottom rounded border on short laptop screens.
+func fitInnerHeight(content string, targetH int) string {
+	if targetH <= 0 {
+		return ""
+	}
+	lines := strings.Split(content, "\n")
+	if len(lines) > targetH {
+		lines = lines[:targetH]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // renderShadedPromptBar renders an OpenCode-style lightly shaded input box with a continuous left accent stripe.

@@ -75,6 +75,10 @@ func NewLiveProvider(opts ClientOptions) (*LiveProvider, error) {
 				info.Cluster = c.Cluster
 			}
 		}
+		if info.Context == "" {
+			info.Context = "in-cluster"
+			info.Cluster = restCfg.Host
+		}
 		if !opts.AllNamespaces && opts.Namespace == "" {
 			if ns, _, nsErr := kubeConfig.Namespace(); nsErr == nil && ns != "" {
 				info.Namespace = ns

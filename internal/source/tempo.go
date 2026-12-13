@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jpenagg/wreckage/internal/config"
@@ -104,13 +105,13 @@ func (t *TempoSource) Fetch(ctx context.Context, _ string) (FetchResult, error) 
 		return FetchResult{}, fmt.Errorf("decoding tempo response: %w", err)
 	}
 
-	var traces []model.Trace
+	traces := make([]model.Trace, len(parsed.Traces))
 	for i, tr := range parsed.Traces {
 		ts := time.Now()
 		if ns, err := strconv.ParseInt(tr.StartTimeUnixNano, 10, 64); err == nil && ns > 0 {
 			ts = time.Unix(0, ns)
 		}
-		item := model.Trace{
+		traces[i] = model.Trace{
 			TraceID:     tr.TraceID,
 			Source:      t.Name(),
 			RootService: tr.RootServiceName,
@@ -119,17 +120,31 @@ func (t *TempoSource) Fetch(ctx context.Context, _ string) (FetchResult, error) 
 			Status:      "error",
 			Timestamp:   ts,
 		}
-		// Hydrate span waterfalls for top 3 traces so live Tempo gives full waterfall views without flooding Tempo.
-		if i < 3 && tr.TraceID != "" {
-			if spans, errMsg := t.fetchTraceSpans(ctx, baseURL, tr.TraceID); len(spans) > 0 {
-				item.Spans = spans
-				if item.Error == "" && errMsg != "" {
-					item.Error = errMsg
+	}
+
+	// Hydrate span waterfalls for top 3 traces concurrently (3x faster than sequential).
+	limit := 3
+	if len(traces) < limit {
+		limit = len(traces)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < limit; i++ {
+		if traces[i].TraceID == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if spans, errMsg := t.fetchTraceSpans(ctx, baseURL, traces[idx].TraceID); len(spans) > 0 {
+				traces[idx].Spans = spans
+				if traces[idx].Error == "" && errMsg != "" {
+					traces[idx].Error = errMsg
 				}
 			}
-		}
-		traces = append(traces, item)
+		}(i)
 	}
+	wg.Wait()
+
 	return FetchResult{Traces: traces}, nil
 }
 

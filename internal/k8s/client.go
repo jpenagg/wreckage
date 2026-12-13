@@ -92,8 +92,8 @@ func NewLiveProvider(opts ClientOptions) (*LiveProvider, error) {
 		info.Namespace = opts.Namespace
 	}
 
-	restCfg.QPS = 25
-	restCfg.Burst = 50
+	restCfg.QPS = 50
+	restCfg.Burst = 100
 	restCfg.Timeout = 15 * time.Second
 
 	cs, err := kubernetes.NewForConfig(restCfg)
@@ -129,76 +129,202 @@ func (p *LiveProvider) ListNamespaces(ctx context.Context) ([]string, error) {
 
 func (p *LiveProvider) ListIncidents(ctx context.Context, namespace string) ([]model.Incident, error) {
 	now := time.Now()
-	podList, err := p.clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	// ResourceVersion="0" serves from the apiserver's watch cache instead of forcing an etcd quorum read.
+	podList, err := p.clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{ResourceVersion: "0"})
 	if err != nil {
 		return nil, fmt.Errorf("listing pods: %w", err)
 	}
 
-	var unhealthy []corev1.Pod
-	namespacesSeen := make(map[string]struct{})
-	nodeNamesSeen := make(map[string]struct{})
-	for _, pod := range podList.Items {
-		if analyze.IsUnhealthy(&pod, now) {
-			unhealthy = append(unhealthy, pod)
-			namespacesSeen[pod.Namespace] = struct{}{}
-			if pod.Spec.NodeName != "" {
-				nodeNamesSeen[pod.Spec.NodeName] = struct{}{}
+	type workloadGroup struct {
+		representative *corev1.Pod
+		affectedPods   int
+		totalRestarts  int32
+		bestScore      int64
+	}
+
+	groups := make(map[string]*workloadGroup)
+	var groupOrder []string
+
+	// Scan by pointer index (avoids copying huge corev1.Pod structs) and collapse multi-replica
+	// failures per workload BEFORE fetching logs, events, or nodes.
+	for i := range podList.Items {
+		pod := &podList.Items[i]
+		if !analyze.IsUnhealthy(pod, now) {
+			continue
+		}
+
+		key := podWorkloadGroupKey(pod)
+		restarts, score := podUrgencyScore(pod)
+
+		g, ok := groups[key]
+		if !ok {
+			groups[key] = &workloadGroup{
+				representative: pod,
+				affectedPods:   1,
+				totalRestarts:  restarts,
+				bestScore:      score,
+			}
+			groupOrder = append(groupOrder, key)
+		} else {
+			g.affectedPods++
+			g.totalRestarts += restarts
+			if score > g.bestScore {
+				g.representative = pod
+				g.bestScore = score
 			}
 		}
 	}
 
-	if len(unhealthy) == 0 {
+	if len(groupOrder) == 0 {
 		return nil, nil
 	}
 
-	// Batch-fetch events, ReplicaSets, ControllerRevisions per affected namespace, and referenced Nodes.
-	eventsByPod := make(map[string][]corev1.Event)
-	rsByNS := make(map[string][]appsv1.ReplicaSet)
-	revByNS := make(map[string][]appsv1.ControllerRevision)
+	// Track only the exact namespaces, owner kinds, and nodes actually needed.
+	namespacesSeen := make(map[string]struct{})
+	needRS := make(map[string]bool)
+	needCR := make(map[string]bool)
+	nodeNamesSeen := make(map[string]struct{})
+
+	for _, key := range groupOrder {
+		pod := groups[key].representative
+		namespacesSeen[pod.Namespace] = struct{}{}
+		if pod.Spec.NodeName != "" {
+			nodeNamesSeen[pod.Spec.NodeName] = struct{}{}
+		}
+		if len(pod.OwnerReferences) > 0 {
+			switch pod.OwnerReferences[0].Kind {
+			case "ReplicaSet":
+				needRS[pod.Namespace] = true
+			case "StatefulSet", "DaemonSet":
+				needCR[pod.Namespace] = true
+			}
+		}
+	}
+
+	// Fetch Events (server-side filtered to Pod), ReplicaSets, ControllerRevisions, and Nodes IN PARALLEL.
+	var (
+		mu          sync.Mutex
+		eventsByPod = make(map[string][]corev1.Event)
+		rsByNS      = make(map[string][]appsv1.ReplicaSet)
+		revByNS     = make(map[string][]appsv1.ControllerRevision)
+		nodeCache   = make(map[string]*model.NodeInfo, len(nodeNamesSeen))
+		fetchWG     sync.WaitGroup
+		fetchSem    = make(chan struct{}, 8)
+	)
+
+	runTask := func(fn func()) {
+		fetchWG.Add(1)
+		go func() {
+			defer fetchWG.Done()
+			fetchSem <- struct{}{}
+			defer func() { <-fetchSem }()
+			fn()
+		}()
+	}
 
 	for ns := range namespacesSeen {
-		if evList, err := p.clientset.CoreV1().Events(ns).List(ctx, metav1.ListOptions{}); err == nil {
+		ns := ns
+		runTask(func() {
+			evList, err := p.clientset.CoreV1().Events(ns).List(ctx, metav1.ListOptions{
+				FieldSelector:   "involvedObject.kind=Pod",
+				ResourceVersion: "0",
+			})
+			if err != nil {
+				return
+			}
+			mu.Lock()
 			for _, ev := range evList.Items {
 				if ev.InvolvedObject.Kind == "Pod" {
 					key := ev.Namespace + "/" + ev.InvolvedObject.Name
 					eventsByPod[key] = append(eventsByPod[key], ev)
 				}
 			}
+			mu.Unlock()
+		})
+
+		if needRS[ns] {
+			runTask(func() {
+				if rsList, err := p.clientset.AppsV1().ReplicaSets(ns).List(ctx, metav1.ListOptions{ResourceVersion: "0"}); err == nil {
+					mu.Lock()
+					rsByNS[ns] = rsList.Items
+					mu.Unlock()
+				}
+			})
 		}
-		if rsList, err := p.clientset.AppsV1().ReplicaSets(ns).List(ctx, metav1.ListOptions{}); err == nil {
-			rsByNS[ns] = rsList.Items
-		}
-		if crList, err := p.clientset.AppsV1().ControllerRevisions(ns).List(ctx, metav1.ListOptions{}); err == nil {
-			revByNS[ns] = crList.Items
+
+		if needCR[ns] {
+			runTask(func() {
+				if crList, err := p.clientset.AppsV1().ControllerRevisions(ns).List(ctx, metav1.ListOptions{ResourceVersion: "0"}); err == nil {
+					mu.Lock()
+					revByNS[ns] = crList.Items
+					mu.Unlock()
+				}
+			})
 		}
 	}
 
-	nodeCache := make(map[string]*model.NodeInfo, len(nodeNamesSeen))
 	for nodeName := range nodeNamesSeen {
-		if node, err := p.clientset.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{}); err == nil {
-			nodeCache[nodeName] = summarizeNode(node)
-		}
+		nodeName := nodeName
+		runTask(func() {
+			if node, err := p.clientset.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{}); err == nil {
+				info := summarizeNode(node)
+				mu.Lock()
+				nodeCache[nodeName] = info
+				mu.Unlock()
+			}
+		})
 	}
+	fetchWG.Wait()
 
-	// Build full incidents concurrently (bounded worker pool for log fetching).
-	incidents := make([]model.Incident, len(unhealthy))
-	sem := make(chan struct{}, 6)
+	// Build incidents concurrently for only the representative pod per workload (avoids N+1 log storms).
+	incidents := make([]model.Incident, len(groupOrder))
+	logSem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 
-	for i := range unhealthy {
+	for i, key := range groupOrder {
+		g := groups[key]
 		wg.Add(1)
-		go func(idx int, pod corev1.Pod) {
+		go func(idx int, grp *workloadGroup) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			logSem <- struct{}{}
+			defer func() { <-logSem }()
 
-			incidents[idx] = p.buildIncident(ctx, &pod, eventsByPod[pod.Namespace+"/"+pod.Name], rsByNS[pod.Namespace], revByNS[pod.Namespace], nodeCache[pod.Spec.NodeName])
-		}(i, unhealthy[i])
+			pod := grp.representative
+			inc := p.buildIncident(ctx, pod, eventsByPod[pod.Namespace+"/"+pod.Name], rsByNS[pod.Namespace], revByNS[pod.Namespace], nodeCache[pod.Spec.NodeName])
+			inc.AffectedPods = grp.affectedPods
+			if grp.totalRestarts > inc.Restarts {
+				inc.Restarts = grp.totalRestarts
+			}
+			incidents[idx] = inc
+		}(i, g)
 	}
 	wg.Wait()
 
 	sortIncidents(incidents)
 	return incidents, nil
+}
+
+func podWorkloadGroupKey(pod *corev1.Pod) string {
+	if len(pod.OwnerReferences) > 0 {
+		ref := pod.OwnerReferences[0]
+		return pod.Namespace + "/" + ref.Kind + "/" + ref.Name
+	}
+	return pod.Namespace + "/Pod/" + pod.Name
+}
+
+func podUrgencyScore(pod *corev1.Pod) (int32, int64) {
+	var restarts int32
+	var latestUnix int64
+	for i := range pod.Status.ContainerStatuses {
+		cs := &pod.Status.ContainerStatuses[i]
+		restarts += cs.RestartCount
+		if term := cs.LastTerminationState.Terminated; term != nil && !term.FinishedAt.IsZero() {
+			if u := term.FinishedAt.Unix(); u > latestUnix {
+				latestUnix = u
+			}
+		}
+	}
+	return restarts, latestUnix + int64(restarts)*10
 }
 
 func (p *LiveProvider) buildIncident(

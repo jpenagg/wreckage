@@ -29,6 +29,12 @@ var (
 	ansiBgPanel  = "\x1b[48;2;27;29;43m"
 	ansiBgPrompt = "\x1b[48;2;37;41;62m"
 
+	bgReplacers = map[string]*strings.Replacer{
+		ansiBgCanvas: strings.NewReplacer("\x1b[0m", "\x1b[0m"+ansiBgCanvas, "\x1b[m", "\x1b[m"+ansiBgCanvas),
+		ansiBgPanel:  strings.NewReplacer("\x1b[0m", "\x1b[0m"+ansiBgPanel, "\x1b[m", "\x1b[m"+ansiBgPanel),
+		ansiBgPrompt: strings.NewReplacer("\x1b[0m", "\x1b[0m"+ansiBgPrompt, "\x1b[m", "\x1b[m"+ansiBgPrompt),
+	}
+
 	styleBrand = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(lipgloss.Color("#13141C")).
@@ -197,11 +203,26 @@ func makePanelStyle(focused, accent, roomy bool) lipgloss.Style {
 // paintSolidBg ensures every line in a rendered block stays strictly opaque with the given
 // ANSI truecolor background sequence, restoring it after inner ANSI resets (\x1b[0m).
 func paintSolidBg(block, bgSeq string) string {
-	lines := strings.Split(block, "\n")
-	for i, line := range lines {
-		replaced := strings.ReplaceAll(line, "\x1b[0m", "\x1b[0m"+bgSeq)
-		replaced = strings.ReplaceAll(replaced, "\x1b[m", "\x1b[m"+bgSeq)
-		lines[i] = bgSeq + replaced + "\x1b[0m"
+	if block == "" {
+		return ""
 	}
-	return strings.Join(lines, "\n")
+	repl, ok := bgReplacers[bgSeq]
+	if !ok {
+		repl = strings.NewReplacer("\x1b[0m", "\x1b[0m"+bgSeq, "\x1b[m", "\x1b[m"+bgSeq)
+	}
+	var b strings.Builder
+	b.Grow(len(block) + len(bgSeq)*16)
+	start := 0
+	for i := 0; i <= len(block); i++ {
+		if i == len(block) || block[i] == '\n' {
+			if start > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(bgSeq)
+			_, _ = repl.WriteString(&b, block[start:i])
+			b.WriteString("\x1b[0m")
+			start = i + 1
+		}
+	}
+	return b.String()
 }

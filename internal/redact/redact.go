@@ -32,25 +32,36 @@ func Scrub(input string) string {
 	if input == "" {
 		return input
 	}
-	s := reJWT.ReplaceAllString(input, "[REDACTED_JWT]")
-	s = reBearer.ReplaceAllString(s, "${1}[REDACTED]")
-	s = reAWSKey.ReplaceAllString(s, "[REDACTED_AWS_KEY]")
+	s := input
+	if strings.Contains(s, "eyJ") {
+		s = reJWT.ReplaceAllString(s, "[REDACTED_JWT]")
+	}
+	if strings.Contains(s, "earer") || strings.Contains(s, "EARER") {
+		s = reBearer.ReplaceAllString(s, "${1}[REDACTED]")
+	}
+	if strings.Contains(s, "AKIA") || strings.Contains(s, "ASIA") {
+		s = reAWSKey.ReplaceAllString(s, "[REDACTED_AWS_KEY]")
+	}
 	s = reKnownTok.ReplaceAllString(s, "[REDACTED_TOKEN]")
-	s = reURLCreds.ReplaceAllString(s, "${1}[REDACTED]${3}")
-	s = reKVSecret.ReplaceAllStringFunc(s, func(match string) string {
-		sub := reKVSecret.FindStringSubmatch(match)
-		if len(sub) != 4 {
-			return match
-		}
-		// Avoid scrubbing already masked placeholders or normal English error prose (e.g. "token: unexpected status").
-		val := strings.TrimSpace(sub[2])
-		if strings.HasPrefix(val, "[REDACTED") || val == "••••••••" {
-			return match
-		}
-		if _, isProse := nonSecretProseWords[strings.ToLower(val)]; isProse {
-			return match
-		}
-		return sub[1] + "[REDACTED]" + sub[3]
-	})
+	if strings.Contains(s, "://") && strings.Contains(s, "@") {
+		s = reURLCreds.ReplaceAllString(s, "${1}[REDACTED]${3}")
+	}
+	if strings.ContainsAny(s, ":=") {
+		s = reKVSecret.ReplaceAllStringFunc(s, func(match string) string {
+			sub := reKVSecret.FindStringSubmatch(match)
+			if len(sub) != 4 {
+				return match
+			}
+			// Avoid scrubbing already masked placeholders or normal English error prose (e.g. "token: unexpected status").
+			val := strings.TrimSpace(sub[2])
+			if strings.HasPrefix(val, "[REDACTED") || val == "••••••••" {
+				return match
+			}
+			if _, isProse := nonSecretProseWords[strings.ToLower(val)]; isProse {
+				return match
+			}
+			return sub[1] + "[REDACTED]" + sub[3]
+		})
+	}
 	return s
 }

@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/jpenagg/wreckage/internal/model"
@@ -174,5 +176,119 @@ func TestLiveProviderCorrelatesDeploymentRevisionDiff(t *testing.T) {
 	}
 	if inc.NodeInfo == nil || !inc.NodeInfo.Ready || inc.NodeInfo.Zone != "us-east-1a" {
 		t.Errorf("unexpected node info: %+v", inc.NodeInfo)
+	}
+}
+
+func TestLiveProviderCollapsesMultiReplicaCrashAndSkipsUnusedLists(t *testing.T) {
+	now := time.Now()
+	isCtrl := true
+	var objs []runtime.Object
+
+	// 20 crashing replicas of one Deployment + 100 healthy pods.
+	for i := 0; i < 20; i++ {
+		objs = append(objs, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              fmt.Sprintf("api-rev2-%02d", i),
+				Namespace:         "prod",
+				CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
+				OwnerReferences:   []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "api-rev2", Controller: &isCtrl}},
+			},
+			Spec: corev1.PodSpec{
+				NodeName:   "node-1",
+				Containers: []corev1.Container{{Name: "api", Image: "ghcr.io/acme/api:v2"}},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:         "api",
+					RestartCount: 2,
+					State:        corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+					LastTerminationState: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled", FinishedAt: metav1.NewTime(now.Add(-1 * time.Minute))},
+					},
+				}},
+			},
+		})
+	}
+	for i := 0; i < 100; i++ {
+		objs = append(objs, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              fmt.Sprintf("healthy-%03d", i),
+				Namespace:         "prod",
+				CreationTimestamp: metav1.NewTime(now.Add(-1 * time.Hour)),
+			},
+			Status: corev1.PodStatus{
+				Phase:             corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{Name: "web", Ready: true}},
+			},
+		})
+	}
+
+	cs := fake.NewSimpleClientset(objs...)
+	prov := &LiveProvider{clientset: cs, info: model.ClusterInfo{Context: "bench"}}
+
+	incidents, err := prov.ListIncidents(context.Background(), "prod")
+	if err != nil {
+		t.Fatalf("ListIncidents failed: %v", err)
+	}
+	if len(incidents) != 1 {
+		t.Fatalf("expected 20 crashing replicas collapsed into 1 incident, got %d", len(incidents))
+	}
+	if incidents[0].AffectedPods != 20 || incidents[0].Restarts != 40 {
+		t.Fatalf("expected AffectedPods=20 Restarts=40, got AffectedPods=%d Restarts=%d", incidents[0].AffectedPods, incidents[0].Restarts)
+	}
+
+	// Verify ControllerRevisions was never listed since no StatefulSet/DaemonSet pod failed.
+	for _, act := range cs.Actions() {
+		if act.GetResource().Resource == "controllerrevisions" {
+			t.Fatalf("unexpected ControllerRevisions list when no StatefulSet/DaemonSet was unhealthy")
+		}
+	}
+}
+
+func BenchmarkListIncidentsLargeCluster(b *testing.B) {
+	now := time.Now()
+	isCtrl := true
+	var objs []runtime.Object
+	for i := 0; i < 470; i++ {
+		objs = append(objs, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              fmt.Sprintf("ok-%03d", i),
+				Namespace:         fmt.Sprintf("ns-%d", i%10),
+				CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)),
+			},
+			Status: corev1.PodStatus{
+				Phase:             corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Ready: true}},
+			},
+		})
+	}
+	for i := 0; i < 30; i++ {
+		objs = append(objs, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              fmt.Sprintf("crash-%02d", i),
+				Namespace:         "prod",
+				CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
+				OwnerReferences:   []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "checkout-rev2", Controller: &isCtrl}},
+			},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "api"}}},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:         "api",
+					RestartCount: 3,
+					State:        corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+				}},
+			},
+		})
+	}
+	cs := fake.NewSimpleClientset(objs...)
+	prov := &LiveProvider{clientset: cs}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := prov.ListIncidents(context.Background(), ""); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

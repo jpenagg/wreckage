@@ -217,3 +217,21 @@ func TestTUIv2MultiSourceAgentAndSafetyWorkflow(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkTUIView(b *testing.B) {
+	reg := source.NewDemoRegistry("")
+	snap, err := reg.Collect(context.Background(), "")
+	if err != nil {
+		b.Fatal(err)
+	}
+	m := New(reg, agent.NewDemoBackend(), config.AgentConfig{}, safety.NewGuard(false, ""), "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	m = updated.(Model)
+	updated, _ = m.Update(snapshotLoadedMsg{snapshot: snap})
+	m = updated.(Model)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = m.View()
+	}
+}

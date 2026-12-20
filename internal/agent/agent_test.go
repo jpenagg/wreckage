@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jpenagg/wreckage/internal/config"
 	"github.com/jpenagg/wreckage/internal/model"
@@ -162,5 +164,65 @@ func TestOpenAIBackendSSEStreaming(t *testing.T) {
 	}
 	if resp.Text != "Hello SRE!" || len(chunks) != 2 {
 		t.Fatalf("unexpected SSE stream result: text=%q chunks=%v", resp.Text, chunks)
+	}
+}
+
+func TestGeminiBackendUsesHeaderNotQueryParam(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("key") != "" {
+			t.Errorf("API key must not be passed in URL query string: %s", r.URL.RawQuery)
+		}
+		if r.Header.Get("x-goog-api-key") != "gem-secret-key" {
+			http.Error(w, "missing header", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"Gemini OK"}]}}]}`))
+	}))
+	defer srv.Close()
+
+	b := NewGeminiBackend("gem-secret-key", "gemini-2.5-flash", srv.URL, "")
+	resp, err := b.Ask(context.Background(), Request{
+		Incident: model.Incident{Service: "api", Diagnosis: model.Diagnosis{Headline: "OOM"}},
+		Prompt:   "status?",
+	})
+	if err != nil {
+		t.Fatalf("Gemini Ask failed: %v", err)
+	}
+	if resp.Text != "Gemini OK" {
+		t.Fatalf("unexpected Gemini text: %q", resp.Text)
+	}
+}
+
+type trickleReader struct {
+	data []byte
+	step int
+}
+
+func (tr *trickleReader) Read(p []byte) (int, error) {
+	if len(tr.data) == 0 {
+		return 0, io.EOF
+	}
+	n := tr.step
+	if n > len(tr.data) {
+		n = len(tr.data)
+	}
+	if n > len(p) {
+		n = len(p)
+	}
+	copy(p, tr.data[:n])
+	tr.data = tr.data[n:]
+	return n, nil
+}
+
+func TestConsumeRawStreamHandlesSplitUTF8AndANSI(t *testing.T) {
+	raw := "\x1b[31mError:\x1b[0m résumé — 日本語 🚀\n"
+	// Feed 1 byte at a time to force splits across every multi-byte rune and ANSI sequence.
+	got := consumeRawStream(&trickleReader{data: []byte(raw), step: 1}, nil)
+	want := "Error: résumé — 日本語 🚀\n"
+	if got != want {
+		t.Fatalf("split stream corrupted output: got %q, want %q", got, want)
+	}
+	if !utf8.ValidString(truncateUTF8Bytes("héllo🚀world", 8)) {
+		t.Fatalf("truncateUTF8Bytes produced invalid UTF-8")
 	}
 }

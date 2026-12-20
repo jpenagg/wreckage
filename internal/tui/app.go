@@ -51,6 +51,7 @@ const (
 )
 
 type snapshotLoadedMsg struct {
+	seq      int
 	snapshot source.Snapshot
 	err      error
 }
@@ -61,6 +62,7 @@ type namespacesLoadedMsg struct {
 }
 
 type logsLoadedMsg struct {
+	seq        int
 	incidentID string
 	bundle     model.LogBundle
 	err        error
@@ -89,7 +91,20 @@ type actionExecutedMsg struct {
 	err    error
 }
 
-type clearToastMsg struct{}
+type clearToastMsg struct {
+	seq int
+}
+
+type exportDoneMsg struct {
+	path   string
+	copied bool
+	err    error
+}
+
+type clipboardDoneMsg struct {
+	command string
+	copied  bool
+}
 
 // Model is the root Bubble Tea state for the wreckage v2 triage workbench.
 type Model struct {
@@ -115,6 +130,9 @@ type Model struct {
 	logsLoading bool
 	loadErr     string
 	lastRefresh time.Time
+	snapshotSeq int
+	logsSeq     int
+	toastSeq    int
 
 	width  int
 	height int
@@ -127,13 +145,18 @@ type Model struct {
 	filterInput textinput.Model
 
 	// Embedded per-signal AI Agent box & right-column vertical layout
-	rightLayout    rightLayout
-	agentPendingID string
-	agentStartedAt time.Time
-	agentStreamBuf string
-	agentViewport  viewport.Model
-	promptInput    textinput.Model
-	chats          map[string][]model.AgentMessage
+	rightLayout       rightLayout
+	agentPendingID    string
+	agentStartedAt    time.Time
+	agentStreamChunks []string
+	agentStreamLen    int
+	agentViewport     viewport.Model
+	promptInput       textinput.Model
+	chats             map[string][]model.AgentMessage
+	chatCacheID       string
+	chatCacheCount    int
+	chatCacheWidth    int
+	chatCacheBody     string
 
 	// Overlays / Modals
 	showHelp     bool
@@ -228,19 +251,19 @@ func New(reg *source.Registry, backend agent.Backend, agentCfg config.AgentConfi
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		m.spinner.Tick,
-		m.fetchSnapshotCmd(),
+		m.fetchSnapshotCmd(m.snapshotSeq),
 		m.fetchNamespacesCmd(),
 	)
 }
 
-func (m Model) fetchSnapshotCmd() tea.Cmd {
+func (m Model) fetchSnapshotCmd(seq int) tea.Cmd {
 	ns := m.namespace
 	reg := m.registry
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		snap, err := reg.Collect(ctx, ns)
-		return snapshotLoadedMsg{snapshot: snap, err: err}
+		return snapshotLoadedMsg{seq: seq, snapshot: snap, err: err}
 	}
 }
 
@@ -254,13 +277,13 @@ func (m Model) fetchNamespacesCmd() tea.Cmd {
 	}
 }
 
-func (m Model) fetchLogsCmd(inc model.Incident, previous bool) tea.Cmd {
+func (m Model) fetchLogsCmd(inc model.Incident, previous bool, seq int) tea.Cmd {
 	reg := m.registry
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		bundle, err := reg.FetchLogs(ctx, inc.Namespace, inc.PodName, inc.ContainerName, previous, 200)
-		return logsLoadedMsg{incidentID: inc.ID, bundle: bundle, err: err}
+		return logsLoadedMsg{seq: seq, incidentID: inc.ID, bundle: bundle, err: err}
 	}
 }
 
@@ -324,10 +347,30 @@ func (m Model) executeActionCmd(incID string, action model.ProposedAction) tea.C
 	}
 }
 
-func clearToastAfter(d time.Duration) tea.Cmd {
+func clearToastAfter(seq int, d time.Duration) tea.Cmd {
 	return tea.Tick(d, func(time.Time) tea.Msg {
-		return clearToastMsg{}
+		return clearToastMsg{seq: seq}
 	})
+}
+
+func (m *Model) setToast(msg string, isErr bool, d time.Duration) tea.Cmd {
+	m.toastSeq++
+	m.toast = msg
+	m.toastErr = isErr
+	return clearToastAfter(m.toastSeq, d)
+}
+
+func exportReportCmd(inc model.Incident, cluster model.ClusterInfo) tea.Cmd {
+	return func() tea.Msg {
+		path, copied, err := export.SaveAndCopy(inc, cluster)
+		return exportDoneMsg{path: path, copied: copied, err: err}
+	}
+}
+
+func copyCommandCmd(cmdStr string) tea.Cmd {
+	return func() tea.Msg {
+		return clipboardDoneMsg{command: cmdStr, copied: export.CopyToClipboard(cmdStr)}
+	}
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -348,16 +391,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			if m.agentPendingID != "" {
-				m.syncAgentViewport()
+				if cur, ok := m.currentIncident(); ok && cur.ID == m.agentPendingID {
+					m.syncAgentViewport()
+				}
 			}
 			return m, cmd
 		}
 		return m, nil
 
 	case clearToastMsg:
-		m.toast = ""
-		m.toastErr = false
+		if msg.seq == 0 || msg.seq == m.toastSeq {
+			m.toast = ""
+			m.toastErr = false
+		}
 		return m, nil
+
+	case exportDoneMsg:
+		if msg.err != nil {
+			return m, m.setToast("Export failed: "+msg.err.Error(), true, 4*time.Second)
+		}
+		if msg.copied {
+			return m, m.setToast(fmt.Sprintf("Copied Markdown & saved %s", msg.path), false, 4*time.Second)
+		}
+		return m, m.setToast(fmt.Sprintf("Saved Markdown report to %s", msg.path), false, 4*time.Second)
+
+	case clipboardDoneMsg:
+		if msg.copied {
+			return m, m.setToast("Copied command to clipboard", false, 4*time.Second)
+		}
+		return m, m.setToast("Command: "+msg.command, false, 4*time.Second)
 
 	case namespacesLoadedMsg:
 		if msg.err == nil {
@@ -366,6 +428,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case snapshotLoadedMsg:
+		if msg.seq != 0 && msg.seq != m.snapshotSeq {
+			return m, nil
+		}
+		if msg.seq == 0 && m.snapshotSeq != 0 {
+			return m, nil
+		}
 		m.loading = false
 		m.lastRefresh = time.Now()
 		m.statuses = msg.snapshot.Statuses
@@ -393,6 +461,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case logsLoadedMsg:
+		if msg.seq != 0 && msg.seq != m.logsSeq {
+			return m, nil
+		}
+		if msg.seq == 0 && m.logsSeq != 0 {
+			return m, nil
+		}
 		m.logsLoading = false
 		for i := range m.incidents {
 			if m.incidents[i].ID == msg.incidentID {
@@ -407,7 +481,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.ev.err != nil {
 			if m.agentPendingID == msg.incidentID {
 				m.agentPendingID = ""
-				m.agentStreamBuf = ""
+				m.agentStreamChunks = nil
+				m.agentStreamLen = 0
 			}
 			m.chats[msg.incidentID] = append(m.chats[msg.incidentID], model.AgentMessage{
 				Role:      "system",
@@ -421,7 +496,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.ev.resp != nil {
 			if m.agentPendingID == msg.incidentID {
 				m.agentPendingID = ""
-				m.agentStreamBuf = ""
+				m.agentStreamChunks = nil
+				m.agentStreamLen = 0
 			}
 			m.chats[msg.incidentID] = append(m.chats[msg.incidentID], model.AgentMessage{
 				Role:      "assistant",
@@ -444,7 +520,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Incremental chunk arrived: append live and keep reading!
 		if m.agentPendingID == msg.incidentID {
-			m.agentStreamBuf += msg.ev.chunk
+			m.agentStreamChunks = append(m.agentStreamChunks, msg.ev.chunk)
+			m.agentStreamLen += len(msg.ev.chunk)
 			m.syncAgentViewport()
 			m.agentViewport.GotoBottom()
 		}
@@ -453,7 +530,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case agentReplyMsg:
 		if m.agentPendingID == msg.incidentID {
 			m.agentPendingID = ""
-			m.agentStreamBuf = ""
+			m.agentStreamChunks = nil
+			m.agentStreamLen = 0
 		}
 		if msg.err != nil {
 			m.chats[msg.incidentID] = append(m.chats[msg.incidentID], model.AgentMessage{
@@ -534,16 +612,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+e" {
 		if m.guard.IsElevated() {
 			m.guard.DropPrivileges()
-			m.toast = "Dropped back to READ-ONLY (RO) mode"
-			m.toastErr = false
-			return m, clearToastAfter(4 * time.Second)
+			return m, m.setToast("Dropped back to READ-ONLY (RO) mode", false, 4*time.Second)
 		}
 		m.showElevateModal = true
 		return m, nil
 	}
 
-	// Global Connect AI picker hotkey
-	if key == "ctrl+p" {
+	// Global Connect AI picker hotkey (yields to active modals such as Command Palette navigation)
+	if key == "ctrl+p" && !m.showPalette && !m.showElevateModal && !m.showActionModal {
 		m.openAgentPicker()
 		return m, nil
 	}
@@ -554,9 +630,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "y", "Y":
 			m.guard.Elevate()
 			m.showElevateModal = false
-			m.toast = "ELEVATED mode active — every command still requires [y/N] confirmation"
-			m.toastErr = false
-			return m, clearToastAfter(5 * time.Second)
+			return m, m.setToast("ELEVATED mode active — every command still requires [y/N] confirmation", false, 5*time.Second)
 		case "n", "N", "esc", "q":
 			m.showElevateModal = false
 		}
@@ -604,7 +678,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.namespace = m.namespaces[m.nsCursor]
 				m.showNSPicker = false
 				m.loading = true
-				return m, tea.Batch(m.spinner.Tick, m.fetchSnapshotCmd())
+				m.snapshotSeq++
+				return m, tea.Batch(m.spinner.Tick, m.fetchSnapshotCmd(m.snapshotSeq))
 			}
 			m.showNSPicker = false
 		}
@@ -642,6 +717,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if prompt == "" {
 				return m, nil
 			}
+			if m.agentPendingID != "" {
+				return m, m.setToast("Agent is still responding — wait for reply to finish", false, 3*time.Second)
+			}
 			m.promptInput.SetValue("")
 			return m.submitAgentPrompt(prompt)
 		default:
@@ -659,7 +737,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.filterInput.Blur()
 			m.filterInput.SetValue("")
 			m.applyFilter("")
+			m.resizeViewports()
 			m.syncAllViewports()
+			m.resetViewportPositions()
 			return m, nil
 		case "enter":
 			m.filtering = false
@@ -744,9 +824,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "x":
 		if inc, ok := m.currentIncident(); ok {
 			if len(inc.ProposedActions) == 0 {
-				m.toast = "No proposed actions yet — ask the Agent for a fix command with [a]"
-				m.toastErr = false
-				return m, clearToastAfter(4 * time.Second)
+				return m, m.setToast("No proposed actions yet — ask the Agent for a fix command with [a]", false, 4*time.Second)
 			}
 			m.actionCursor = 0
 			m.actionConfirming = false
@@ -757,19 +835,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "r":
 		m.loading = true
-		return m, tea.Batch(m.spinner.Tick, m.fetchSnapshotCmd())
+		m.snapshotSeq++
+		return m, tea.Batch(m.spinner.Tick, m.fetchSnapshotCmd(m.snapshotSeq))
 	case "n":
-		if len(m.namespaces) == 0 {
-			m.namespaces = []string{"", m.namespace}
-		}
-		m.nsCursor = 0
-		for i, ns := range m.namespaces {
-			if ns == m.namespace {
-				m.nsCursor = i
-				break
-			}
-		}
-		m.showNSPicker = true
+		m.openNamespacePicker()
 		return m, nil
 	case "1", "2", "3", "4", "5", "6":
 		m.activeTab = detailTab(key[0] - '1')
@@ -853,8 +922,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			wantPrev := inc.Logs.Source != "previous"
 			m.activeTab = tabLogs
 			m.logsLoading = true
+			m.logsSeq++
 			m.syncEvidenceViewport()
-			return m, tea.Batch(m.spinner.Tick, m.fetchLogsCmd(inc, wantPrev))
+			return m, tea.Batch(m.spinner.Tick, m.fetchLogsCmd(inc, wantPrev, m.logsSeq))
 		}
 		return m, nil
 	case "f":
@@ -871,18 +941,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "e":
 		if inc, ok := m.currentIncident(); ok {
-			path, copied, err := export.SaveAndCopy(inc, m.cluster)
-			if err != nil {
-				m.toast = "Export failed: " + err.Error()
-				m.toastErr = true
-			} else if copied {
-				m.toast = fmt.Sprintf("Copied Markdown & saved %s", path)
-				m.toastErr = false
-			} else {
-				m.toast = fmt.Sprintf("Saved Markdown report to %s", path)
-				m.toastErr = false
-			}
-			return m, clearToastAfter(4 * time.Second)
+			return m, exportReportCmd(inc, m.cluster)
 		}
 		return m, nil
 	case "down", "j":
@@ -926,6 +985,23 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) openNamespacePicker() {
+	if len(m.namespaces) == 0 {
+		m.namespaces = []string{""}
+		if m.namespace != "" {
+			m.namespaces = append(m.namespaces, m.namespace)
+		}
+	}
+	m.nsCursor = 0
+	for i, ns := range m.namespaces {
+		if ns == m.namespace {
+			m.nsCursor = i
+			break
+		}
+	}
+	m.showNSPicker = true
+}
+
 func (m *Model) openAgentPicker() {
 	m.agentOptions = agent.DiscoverBackends(m.agentCfg)
 	m.agentPickerErr = ""
@@ -966,9 +1042,7 @@ func (m Model) handleAgentPickerKey(key string) (tea.Model, tea.Cmd) {
 			}
 			m.agentBackend = opt.Backend
 			m.showAgentPicker = false
-			m.toast = fmt.Sprintf("Connected AI backend: %s", opt.Backend.Name())
-			m.toastErr = false
-			return m, clearToastAfter(4 * time.Second)
+			return m, m.setToast(fmt.Sprintf("Connected AI backend: %s", opt.Backend.Name()), false, 4*time.Second)
 		}
 	}
 	return m, nil
@@ -1011,7 +1085,8 @@ func (m Model) submitAgentPrompt(prompt string) (tea.Model, tea.Cmd) {
 	})
 	m.agentPendingID = inc.ID
 	m.agentStartedAt = time.Now()
-	m.agentStreamBuf = ""
+	m.agentStreamChunks = nil
+	m.agentStreamLen = 0
 	m.syncAgentViewport()
 	m.agentViewport.GotoBottom()
 	return m, tea.Batch(m.spinner.Tick, m.startAgentStreamCmd(inc, history, prompt))
@@ -1056,14 +1131,8 @@ func (m Model) handleActionModalKey(key string) (tea.Model, tea.Cmd) {
 	case "c":
 		if m.actionCursor >= 0 && m.actionCursor < len(inc.ProposedActions) {
 			cmdStr := inc.ProposedActions[m.actionCursor].Command
-			if export.CopyToClipboard(cmdStr) {
-				m.toast = "Copied command to clipboard"
-			} else {
-				m.toast = "Command: " + cmdStr
-			}
-			m.toastErr = false
 			m.showActionModal = false
-			return m, clearToastAfter(4 * time.Second)
+			return m, copyCommandCmd(cmdStr)
 		}
 	case "enter":
 		if !m.guard.IsElevated() {
@@ -1271,36 +1340,30 @@ func (m *Model) syncAgentViewport() {
 	if m.agentBackend != nil {
 		backendName = m.agentBackend.Name()
 	}
+	msgs := m.chats[inc.ID]
+	if m.chatCacheID != inc.ID || m.chatCacheCount != len(msgs) || m.chatCacheWidth != innerW {
+		m.chatCacheID = inc.ID
+		m.chatCacheCount = len(msgs)
+		m.chatCacheWidth = innerW
+		m.chatCacheBody = renderChatHistory(msgs, innerW)
+	}
 	thinking := m.agentPendingID == inc.ID
 	buf := ""
-	if thinking {
-		buf = m.agentStreamBuf
+	if thinking && len(m.agentStreamChunks) > 0 {
+		var sb strings.Builder
+		sb.Grow(m.agentStreamLen)
+		for _, ch := range m.agentStreamChunks {
+			sb.WriteString(ch)
+		}
+		buf = sb.String()
 	}
-	content := renderAgentConversation(m.chats[inc.ID], inc, thinking, buf, backendName, m.agentStartedAt, m.spinner.View(), innerW)
+	content := renderAgentConversation(m.chatCacheBody, len(msgs), inc, thinking, buf, backendName, m.agentStartedAt, m.spinner.View(), innerW)
 	m.agentViewport.SetContent(content)
 }
 
 func (m Model) View() string {
 	if m.width == 0 || m.height == 0 {
 		return "Loading wreckage..."
-	}
-
-	header := m.renderHeader()
-	bodyH := m.bodyHeight()
-	leftW, rightW, gutterX := m.paneWidths()
-
-	leftPane := m.renderInboxPane(leftW, bodyH)
-	rightCol := m.renderRightColumn(rightW)
-	gapCol := paintSolidBg(lipgloss.NewStyle().Background(colorBgCanvas).Width(gutterX).Height(bodyH).Render(""), ansiBgCanvas)
-	mainRow := lipgloss.JoinHorizontal(lipgloss.Top, leftPane, gapCol, rightCol)
-	footer := m.renderFooter()
-
-	var screen string
-	if m.isRoomy() {
-		rowGap := paintSolidBg(lipgloss.NewStyle().Background(colorBgCanvas).Width(m.width).Render(""), ansiBgCanvas)
-		screen = lipgloss.JoinVertical(lipgloss.Left, header, rowGap, mainRow, rowGap, footer)
-	} else {
-		screen = lipgloss.JoinVertical(lipgloss.Left, header, mainRow, footer)
 	}
 
 	placeModal := func(modal string) string {
@@ -1312,6 +1375,7 @@ func (m Model) View() string {
 		)
 	}
 
+	// Short-circuit before rendering background panes whenever a full-screen modal overlay is active.
 	switch {
 	case m.showElevateModal:
 		return placeModal(m.renderElevateModal())
@@ -1330,9 +1394,23 @@ func (m Model) View() string {
 		return placeModal(m.renderHelpModal())
 	case m.showNSPicker:
 		return placeModal(m.renderNamespaceModal())
-	default:
-		return screen
 	}
+
+	header := m.renderHeader()
+	bodyH := m.bodyHeight()
+	leftW, rightW, gutterX := m.paneWidths()
+
+	leftPane := m.renderInboxPane(leftW, bodyH)
+	rightCol := m.renderRightColumn(rightW)
+	gapCol := paintSolidBg(lipgloss.NewStyle().Background(colorBgCanvas).Width(gutterX).Height(bodyH).Render(""), ansiBgCanvas)
+	mainRow := lipgloss.JoinHorizontal(lipgloss.Top, leftPane, gapCol, rightCol)
+	footer := m.renderFooter()
+
+	if m.isRoomy() {
+		rowGap := paintSolidBg(lipgloss.NewStyle().Background(colorBgCanvas).Width(m.width).Render(""), ansiBgCanvas)
+		return lipgloss.JoinVertical(lipgloss.Left, header, rowGap, mainRow, rowGap, footer)
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, header, mainRow, footer)
 }
 
 func (m Model) renderHeader() string {
@@ -1422,7 +1500,9 @@ func (m Model) renderInboxPane(width, height int) string {
 	if m.loading && len(m.incidents) == 0 {
 		itemLines = append(itemLines, truncate(m.spinner.View()+" Polling...", innerW))
 	} else if m.loadErr != "" {
-		itemLines = append(itemLines, styleCritical.Render(truncate("Source error:", innerW)), lipgloss.NewStyle().Foreground(colorText).Width(innerW).Render(truncate(m.loadErr, innerW*2)))
+		itemLines = append(itemLines, styleCritical.Render(truncate("Source error:", innerW)))
+		wrappedErr := lipgloss.NewStyle().Foreground(colorText).Width(innerW).Render(truncate(m.loadErr, innerW*2))
+		itemLines = append(itemLines, strings.Split(wrappedErr, "\n")...)
 	} else if len(m.filtered) == 0 {
 		if len(m.incidents) == 0 {
 			itemLines = append(itemLines, styleSuccess.Render(truncate("All signals nominal!", innerW)), styleMuted.Render(truncate("Press [n] ns or [r] refresh", innerW)))

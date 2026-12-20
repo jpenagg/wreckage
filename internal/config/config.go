@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -113,12 +114,12 @@ func Load(path string) (Config, bool, error) {
 		return Config{}, false, fmt.Errorf("reading config %s: %w", path, err)
 	}
 
-	expanded := os.ExpandEnv(string(raw))
 	cfg := Default()
 	cfg.Sources = nil // replace default source list when user provides config
-	if err := yaml.Unmarshal([]byte(expanded), &cfg); err != nil {
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		return Config{}, true, fmt.Errorf("parsing config %s: %w", path, err)
 	}
+	expandConfigEnv(&cfg)
 
 	if len(cfg.Sources) == 0 {
 		t := true
@@ -132,6 +133,50 @@ func Load(path string) (Config, bool, error) {
 	}
 
 	return cfg, true, nil
+}
+
+var bracedEnvRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+func expandBracedEnv(s string) string {
+	if s == "" {
+		return s
+	}
+	return bracedEnvRe.ReplaceAllStringFunc(s, func(match string) string {
+		name := match[2 : len(match)-1]
+		return os.Getenv(name)
+	})
+}
+
+func expandConfigEnv(cfg *Config) {
+	for i := range cfg.Sources {
+		s := &cfg.Sources[i]
+		s.Name = expandBracedEnv(s.Name)
+		s.Type = expandBracedEnv(s.Type)
+		s.URL = expandBracedEnv(s.URL)
+		s.Command = expandBracedEnv(s.Command)
+		for j := range s.Args {
+			s.Args[j] = expandBracedEnv(s.Args[j])
+		}
+		for k, v := range s.Headers {
+			s.Headers[k] = expandBracedEnv(v)
+		}
+		for k, v := range s.Env {
+			s.Env[k] = expandBracedEnv(v)
+		}
+		for k, v := range s.Options {
+			s.Options[k] = expandBracedEnv(v)
+		}
+	}
+	cfg.Agent.Provider = expandBracedEnv(cfg.Agent.Provider)
+	cfg.Agent.Model = expandBracedEnv(cfg.Agent.Model)
+	cfg.Agent.BaseURL = expandBracedEnv(cfg.Agent.BaseURL)
+	cfg.Agent.APIKey = expandBracedEnv(cfg.Agent.APIKey)
+	cfg.Agent.Command = expandBracedEnv(cfg.Agent.Command)
+	for i := range cfg.Agent.Args {
+		cfg.Agent.Args[i] = expandBracedEnv(cfg.Agent.Args[i])
+	}
+	cfg.Agent.SystemExtra = expandBracedEnv(cfg.Agent.SystemExtra)
+	cfg.Safety.AuditLogPath = expandBracedEnv(cfg.Safety.AuditLogPath)
 }
 
 // SampleYAML returns a well-commented starter config file for `wreckage --init-config`.

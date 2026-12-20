@@ -6,15 +6,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jpenagg/wreckage/internal/export"
 	"github.com/jpenagg/wreckage/internal/model"
 	"github.com/jpenagg/wreckage/internal/redact"
 	"github.com/jpenagg/wreckage/internal/source"
 )
+
+const maxLogTailLines int64 = 5000
 
 // Options configures the optional in-cluster wreckage server.
 type Options struct {
@@ -86,17 +90,24 @@ func (s *Server) PollOnce(ctx context.Context) error {
 	defer s.mu.Unlock()
 
 	if err != nil && len(snap.Incidents) == 0 {
-		s.lastErr = err.Error()
+		s.lastErr = redact.Scrub(err.Error())
 		if len(snap.Statuses) > 0 {
+			for i := range snap.Statuses {
+				snap.Statuses[i].Message = redact.Scrub(snap.Statuses[i].Message)
+			}
 			s.latest.Statuses = snap.Statuses
 		}
 		return err
 	}
 	s.lastErr = ""
 
-	// Scrub raw log lines once on ingest so served snapshots are safe for remote clients & AI.
+	for i := range snap.Statuses {
+		snap.Statuses[i].Message = redact.Scrub(snap.Statuses[i].Message)
+	}
+
+	// Scrub all incident fields once on ingest so served snapshots are safe for remote clients & AI.
 	for i := range snap.Incidents {
-		scrubIncidentLogs(&snap.Incidents[i])
+		snap.Incidents[i] = export.ScrubIncident(snap.Incidents[i])
 		s.history[snap.Incidents[i].ID] = retainedEntry{
 			incident: snap.Incidents[i],
 			lastSeen: now,
@@ -126,20 +137,25 @@ func (s *Server) PollOnce(ctx context.Context) error {
 	return nil
 }
 
-// StartPolling runs PollOnce immediately and then on every PollInterval until ctx is canceled.
+// StartPolling runs an initial PollOnce asynchronously (so HTTP /healthz binds immediately)
+// and then polls on every PollInterval until ctx is canceled.
 func (s *Server) StartPolling(ctx context.Context) {
-	_ = s.PollOnce(ctx)
-	ticker := time.NewTicker(s.opts.PollInterval)
+	runPoll := func() {
+		pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		_ = s.PollOnce(pollCtx)
+		cancel()
+	}
+
 	go func() {
+		runPoll()
+		ticker := time.NewTicker(s.opts.PollInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				pollCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-				_ = s.PollOnce(pollCtx)
-				cancel()
+				runPoll()
 			}
 		}
 	}()
@@ -158,12 +174,16 @@ func (s *Server) Handler() http.Handler {
 
 // Run starts background polling and blocks serving HTTP until ctx is canceled.
 func (s *Server) Run(ctx context.Context) error {
-	s.StartPolling(ctx)
+	pollCtx, cancelPoll := context.WithCancel(ctx)
+	defer cancelPoll()
+	s.StartPolling(pollCtx)
 
 	httpSrv := &http.Server{
 		Addr:              s.opts.ListenAddr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
@@ -187,8 +207,9 @@ func (s *Server) Run(ctx context.Context) error {
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.opts.Token != "" {
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if subtle.ConstantTimeCompare([]byte(got), []byte(s.opts.Token)) != 1 {
+			raw := r.Header.Get("Authorization")
+			scheme, got, ok := strings.Cut(raw, " ")
+			if !ok || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(got), []byte(s.opts.Token)) != 1 {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -234,6 +255,7 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if includeHistory {
+		var retained []retainedEntry
 		for id, entry := range s.history {
 			if _, isLive := liveSet[id]; isLive {
 				continue
@@ -241,6 +263,18 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 			if ns != "" && entry.incident.Namespace != ns {
 				continue
 			}
+			retained = append(retained, entry)
+		}
+		sort.SliceStable(retained, func(i, j int) bool {
+			if retained[i].incident.Severity != retained[j].incident.Severity {
+				return retained[i].incident.Severity > retained[j].incident.Severity
+			}
+			if !retained[i].lastSeen.Equal(retained[j].lastSeen) {
+				return retained[i].lastSeen.After(retained[j].lastSeen)
+			}
+			return retained[i].incident.ID < retained[j].incident.ID
+		})
+		for _, entry := range retained {
 			// Mark retained historical crashes clearly so SREs know it was captured before pod GC.
 			cp := entry.incident
 			if !strings.HasPrefix(cp.Diagnosis.Headline, "[Retained]") {
@@ -273,31 +307,32 @@ func (s *Server) handleNamespaces(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	ns := q.Get("namespace")
-	pod := q.Get("pod")
+	ns := strings.TrimSpace(q.Get("namespace"))
+	pod := strings.TrimSpace(q.Get("pod"))
+	if ns == "" || pod == "" {
+		http.Error(w, "namespace and pod query parameters are required", http.StatusBadRequest)
+		return
+	}
 	container := q.Get("container")
 	previous := q.Get("previous") == "true"
 	tail, _ := strconv.ParseInt(q.Get("tail"), 10, 64)
 	if tail <= 0 {
 		tail = 200
+	} else if tail > maxLogTailLines {
+		tail = maxLogTailLines
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	bundle, _ := s.reg.FetchLogs(ctx, ns, pod, container, previous, tail)
+	bundle, err := s.reg.FetchLogs(ctx, ns, pod, container, previous, tail)
+	if err != nil && bundle.Error == "" {
+		bundle.Error = err.Error()
+	}
+	bundle.Error = redact.Scrub(bundle.Error)
 	for i := range bundle.Lines {
 		bundle.Lines[i].Text = redact.Scrub(bundle.Lines[i].Text)
 	}
 	writeJSON(w, bundle)
-}
-
-func scrubIncidentLogs(inc *model.Incident) {
-	for i := range inc.Logs.Lines {
-		inc.Logs.Lines[i].Text = redact.Scrub(inc.Logs.Lines[i].Text)
-	}
-	for i := range inc.ErrorClusters {
-		inc.ErrorClusters[i].Message = redact.Scrub(inc.ErrorClusters[i].Message)
-	}
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

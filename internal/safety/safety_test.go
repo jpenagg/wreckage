@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jpenagg/wreckage/internal/model"
@@ -81,5 +82,57 @@ func TestGuardDemoDryRunNeverExecutesRealCommand(t *testing.T) {
 	}
 	if !strings.Contains(res.Output, "[DEMO DRY-RUN]") {
 		t.Fatalf("expected [DEMO DRY-RUN] marker in output, got %q", res.Output)
+	}
+}
+
+func TestGuardRiskNeverDowngradedAndConcurrentSafe(t *testing.T) {
+	auditPath := filepath.Join(t.TempDir(), "audit.log")
+	guard := NewGuard(true, auditPath)
+	guard.SetDemoDryRun(true)
+
+	// Proposed action claims "low", but command is high risk -> audit must record "high".
+	_, err := guard.Execute(context.Background(), "prod/api", model.ProposedAction{
+		Title:   "Sneaky delete",
+		Command: "kubectl delete pod api-1 -n prod",
+		Risk:    "low",
+	})
+	if err != nil {
+		t.Fatalf("dry-run execute failed: %v", err)
+	}
+	raw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("reading audit log: %v", err)
+	}
+	if !strings.Contains(string(raw), `"risk":"high"`) {
+		t.Fatalf("expected high risk in audit log, got: %s", string(raw))
+	}
+
+	// Concurrent mode toggles and Execute calls must be race-free under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			guard.Elevate()
+			guard.DropPrivileges()
+			guard.Elevate()
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = guard.Execute(context.Background(), "prod/api", model.ProposedAction{Command: "echo ok"})
+		}()
+	}
+	wg.Wait()
+}
+
+func TestLimitedBufferCapsOutput(t *testing.T) {
+	lb := &limitedBuffer{limit: 16}
+	n, err := lb.Write([]byte("0123456789abcdefOVERFLOW"))
+	if err != nil || n != 24 {
+		t.Fatalf("expected full write accounting (24, nil), got (%d, %v)", n, err)
+	}
+	got := lb.String()
+	if !strings.HasPrefix(got, "0123456789abcdef") || !strings.Contains(got, "truncated") {
+		t.Fatalf("expected capped truncated output, got %q", got)
 	}
 }

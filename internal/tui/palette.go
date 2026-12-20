@@ -8,8 +8,6 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-
-	"github.com/jpenagg/wreckage/internal/export"
 )
 
 type paletteCommand struct {
@@ -37,6 +35,7 @@ func (m *Model) openPalette() {
 		{ID: "refresh", Category: "Cluster", Title: "Refresh all signal sources", Hint: "r"},
 		{ID: "logs-prev", Category: "Logs", Title: "Toggle previous / current container logs", Hint: "p"},
 		{ID: "logs-err", Category: "Logs", Title: "Toggle errors & warnings log filter", Hint: "f"},
+		{ID: "logs-wrap", Category: "Logs", Title: "Toggle log line wrap", Hint: "w"},
 		{ID: "export", Category: "Export", Title: "Save & copy redacted Markdown report", Hint: "e"},
 		{ID: "help", Category: "Help", Title: "Show keyboard shortcuts", Hint: "?"},
 	}
@@ -132,9 +131,7 @@ func (m Model) runPaletteCommand(item paletteCommand) (tea.Model, tea.Cmd) {
 	case "actions":
 		if inc, ok := m.currentIncident(); ok {
 			if len(inc.ProposedActions) == 0 {
-				m.toast = "No proposed actions yet — ask the Agent for a fix with [a]"
-				m.toastErr = false
-				return m, clearToastAfter(4 * time.Second)
+				return m, m.setToast("No proposed actions yet — ask the Agent for a fix with [a]", false, 4*time.Second)
 			}
 			m.actionCursor = 0
 			m.actionConfirming = false
@@ -145,53 +142,37 @@ func (m Model) runPaletteCommand(item paletteCommand) (tea.Model, tea.Cmd) {
 	case "elevate":
 		if m.guard.IsElevated() {
 			m.guard.DropPrivileges()
-			m.toast = "Dropped back to READ-ONLY (RO) mode"
-			m.toastErr = false
-			return m, clearToastAfter(4 * time.Second)
+			return m, m.setToast("Dropped back to READ-ONLY (RO) mode", false, 4*time.Second)
 		}
 		m.showElevateModal = true
 	case "ns":
-		if len(m.namespaces) == 0 {
-			m.namespaces = []string{"", m.namespace}
-		}
-		m.nsCursor = 0
-		for i, ns := range m.namespaces {
-			if ns == m.namespace {
-				m.nsCursor = i
-				break
-			}
-		}
-		m.showNSPicker = true
+		m.openNamespacePicker()
 	case "refresh":
 		m.loading = true
-		return m, tea.Batch(m.spinner.Tick, m.fetchSnapshotCmd())
+		m.snapshotSeq++
+		return m, tea.Batch(m.spinner.Tick, m.fetchSnapshotCmd(m.snapshotSeq))
 	case "logs-prev":
 		if inc, ok := m.currentIncident(); ok && inc.ContainerName != "" && inc.PodName != "" {
 			wantPrev := inc.Logs.Source != "previous"
 			m.activeTab = tabLogs
 			m.logsLoading = true
+			m.logsSeq++
 			m.syncEvidenceViewport()
-			return m, tea.Batch(m.spinner.Tick, m.fetchLogsCmd(inc, wantPrev))
+			return m, tea.Batch(m.spinner.Tick, m.fetchLogsCmd(inc, wantPrev, m.logsSeq))
 		}
 	case "logs-err":
 		m.errorsOnly = !m.errorsOnly
 		m.activeTab = tabLogs
 		m.viewport.GotoTop()
 		m.syncEvidenceViewport()
+	case "logs-wrap":
+		m.wrapLogs = !m.wrapLogs
+		m.activeTab = tabLogs
+		m.viewport.GotoTop()
+		m.syncEvidenceViewport()
 	case "export":
 		if inc, ok := m.currentIncident(); ok {
-			path, copied, err := export.SaveAndCopy(inc, m.cluster)
-			if err != nil {
-				m.toast = "Export failed: " + err.Error()
-				m.toastErr = true
-			} else if copied {
-				m.toast = fmt.Sprintf("Copied Markdown & saved %s", path)
-				m.toastErr = false
-			} else {
-				m.toast = fmt.Sprintf("Saved Markdown report to %s", path)
-				m.toastErr = false
-			}
-			return m, clearToastAfter(4 * time.Second)
+			return m, exportReportCmd(inc, m.cluster)
 		}
 	case "help":
 		m.showHelp = true

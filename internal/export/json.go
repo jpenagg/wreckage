@@ -22,6 +22,13 @@ func ScrubIncident(inc model.Incident) model.Incident {
 	inc.Diagnosis.Headline = redact.Scrub(inc.Diagnosis.Headline)
 	inc.Diagnosis.Summary = redact.Scrub(inc.Diagnosis.Summary)
 	inc.Diagnosis.LikelyCulprit = redact.Scrub(inc.Diagnosis.LikelyCulprit)
+	if len(inc.Diagnosis.NextSteps) > 0 {
+		steps := make([]string, len(inc.Diagnosis.NextSteps))
+		for i, step := range inc.Diagnosis.NextSteps {
+			steps[i] = redact.Scrub(step)
+		}
+		inc.Diagnosis.NextSteps = steps
+	}
 
 	if len(inc.Logs.Lines) > 0 {
 		lines := make([]model.LogLine, len(inc.Logs.Lines))
@@ -56,6 +63,13 @@ func ScrubIncident(inc model.Incident) model.Incident {
 		copy(alerts, inc.Alerts)
 		for i := range alerts {
 			alerts[i].Summary = redact.Scrub(alerts[i].Summary)
+			if len(alerts[i].Labels) > 0 {
+				lbls := make(map[string]string, len(alerts[i].Labels))
+				for k, v := range alerts[i].Labels {
+					lbls[k] = redact.Scrub(v)
+				}
+				alerts[i].Labels = lbls
+			}
 		}
 		inc.Alerts = alerts
 	}
@@ -89,6 +103,38 @@ func ScrubIncident(inc model.Incident) model.Incident {
 		inc.RevisionDiff = &diffCopy
 	}
 
+	if len(inc.ProposedActions) > 0 {
+		actions := make([]model.ProposedAction, len(inc.ProposedActions))
+		copy(actions, inc.ProposedActions)
+		for i := range actions {
+			actions[i].Title = redact.Scrub(actions[i].Title)
+			actions[i].Command = redact.Scrub(actions[i].Command)
+			actions[i].Reason = redact.Scrub(actions[i].Reason)
+		}
+		inc.ProposedActions = actions
+	}
+
+	if len(inc.Containers) > 0 {
+		containers := make([]model.ContainerSummary, len(inc.Containers))
+		copy(containers, inc.Containers)
+		for i := range containers {
+			containers[i].State = redact.Scrub(containers[i].State)
+			containers[i].LastReason = redact.Scrub(containers[i].LastReason)
+		}
+		inc.Containers = containers
+	}
+
+	if inc.NodeInfo != nil && len(inc.NodeInfo.Conditions) > 0 {
+		nodeCopy := *inc.NodeInfo
+		conds := make([]model.NodeCondition, len(nodeCopy.Conditions))
+		copy(conds, nodeCopy.Conditions)
+		for i := range conds {
+			conds[i].Message = redact.Scrub(conds[i].Message)
+		}
+		nodeCopy.Conditions = conds
+		inc.NodeInfo = &nodeCopy
+	}
+
 	return inc
 }
 
@@ -98,10 +144,18 @@ func RenderJSON(cluster model.ClusterInfo, fetchedAt time.Time, statuses []model
 	for i, inc := range incidents {
 		scrubbed[i] = ScrubIncident(inc)
 	}
+	var scrubbedStatuses []model.SourceStatus
+	if len(statuses) > 0 {
+		scrubbedStatuses = make([]model.SourceStatus, len(statuses))
+		copy(scrubbedStatuses, statuses)
+		for i := range scrubbedStatuses {
+			scrubbedStatuses[i].Message = redact.Scrub(scrubbedStatuses[i].Message)
+		}
+	}
 	payload := JSONReport{
 		Cluster:   cluster,
 		FetchedAt: fetchedAt,
-		Sources:   statuses,
+		Sources:   scrubbedStatuses,
 		Incidents: scrubbed,
 	}
 	raw, err := json.MarshalIndent(payload, "", "  ")

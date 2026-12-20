@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -84,7 +85,7 @@ func (l *LokiSource) Fetch(ctx context.Context, namespace string) (FetchResult, 
 	}
 
 	var parsed lokiRangeResponse
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSourceResponseBytes)).Decode(&parsed); err != nil {
 		return FetchResult{}, fmt.Errorf("decoding loki response: %w", err)
 	}
 

@@ -285,6 +285,19 @@ func TestLiveProviderTracksInitContainerRestarts(t *testing.T) {
 	}
 }
 
+func TestControllerOwnerRefPrefersControllerTrue(t *testing.T) {
+	isFalse := false
+	isTrue := true
+	refs := []metav1.OwnerReference{
+		{Kind: "CustomParent", Name: "non-controller", Controller: &isFalse},
+		{Kind: "ReplicaSet", Name: "api-rev2", Controller: &isTrue},
+	}
+	got := controllerOwnerRef(refs)
+	if got == nil || got.Kind != "ReplicaSet" || got.Name != "api-rev2" {
+		t.Fatalf("expected controller ReplicaSet owner, got %+v", got)
+	}
+}
+
 func BenchmarkListIncidentsLargeCluster(b *testing.B) {
 	now := time.Now()
 	isCtrl := true

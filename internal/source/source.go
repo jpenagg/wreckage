@@ -13,6 +13,11 @@ import (
 	"github.com/jpenagg/wreckage/internal/model"
 )
 
+const (
+	maxSourceResponseBytes = 8 * 1024 * 1024
+	maxRemoteSnapshotBytes = 16 * 1024 * 1024
+)
+
 // FetchResult holds signals returned by a Source during a poll cycle.
 type FetchResult struct {
 	Incidents     []model.Incident

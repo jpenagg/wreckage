@@ -194,8 +194,8 @@ func (p *LiveProvider) ListIncidents(ctx context.Context, namespace string) ([]m
 		if pod.Spec.NodeName != "" {
 			nodeNamesSeen[pod.Spec.NodeName] = struct{}{}
 		}
-		if len(pod.OwnerReferences) > 0 {
-			switch pod.OwnerReferences[0].Kind {
+		if owner := controllerOwnerRef(pod.OwnerReferences); owner != nil {
+			switch owner.Kind {
 			case "ReplicaSet":
 				needRS[pod.Namespace] = true
 			case "StatefulSet", "DaemonSet":
@@ -219,8 +219,12 @@ func (p *LiveProvider) ListIncidents(ctx context.Context, namespace string) ([]m
 		fetchWG.Add(1)
 		go func() {
 			defer fetchWG.Done()
-			fetchSem <- struct{}{}
-			defer func() { <-fetchSem }()
+			select {
+			case fetchSem <- struct{}{}:
+				defer func() { <-fetchSem }()
+			case <-ctx.Done():
+				return
+			}
 			fn()
 		}()
 	}
@@ -289,8 +293,12 @@ func (p *LiveProvider) ListIncidents(ctx context.Context, namespace string) ([]m
 		wg.Add(1)
 		go func(idx int, grp *workloadGroup) {
 			defer wg.Done()
-			logSem <- struct{}{}
-			defer func() { <-logSem }()
+			select {
+			case logSem <- struct{}{}:
+				defer func() { <-logSem }()
+			case <-ctx.Done():
+				return
+			}
 
 			pod := grp.representative
 			inc := p.buildIncident(ctx, pod, eventsByPod[pod.Namespace+"/"+pod.Name], rsByNS[pod.Namespace], revByNS[pod.Namespace], nodeCache[pod.Spec.NodeName])
@@ -303,13 +311,35 @@ func (p *LiveProvider) ListIncidents(ctx context.Context, namespace string) ([]m
 	}
 	wg.Wait()
 
+	// Filter out any zero entries if ctx was canceled before some workers started.
+	if ctx.Err() != nil {
+		filtered := incidents[:0]
+		for _, inc := range incidents {
+			if inc.ID != "" {
+				filtered = append(filtered, inc)
+			}
+		}
+		incidents = filtered
+	}
+
 	sortIncidents(incidents)
 	return incidents, nil
 }
 
+func controllerOwnerRef(refs []metav1.OwnerReference) *metav1.OwnerReference {
+	if len(refs) == 0 {
+		return nil
+	}
+	for i := range refs {
+		if refs[i].Controller != nil && *refs[i].Controller {
+			return &refs[i]
+		}
+	}
+	return &refs[0]
+}
+
 func podWorkloadGroupKey(pod *corev1.Pod) string {
-	if len(pod.OwnerReferences) > 0 {
-		ref := pod.OwnerReferences[0]
+	if ref := controllerOwnerRef(pod.OwnerReferences); ref != nil {
 		return pod.Namespace + "/" + ref.Kind + "/" + ref.Name
 	}
 	return pod.Namespace + "/Pod/" + pod.Name
@@ -356,23 +386,29 @@ func (p *LiveProvider) buildIncident(
 
 	var restarts int32
 	var lastRestart time.Time
-	allStatuses := make([]corev1.ContainerStatus, 0, len(pod.Status.InitContainerStatuses)+len(pod.Status.ContainerStatuses))
-	allStatuses = append(allStatuses, pod.Status.InitContainerStatuses...)
-	allStatuses = append(allStatuses, pod.Status.ContainerStatuses...)
-	for _, cs := range allStatuses {
-		restarts += cs.RestartCount
-		if term := cs.LastTerminationState.Terminated; term != nil && !term.FinishedAt.IsZero() {
-			if term.FinishedAt.Time.After(lastRestart) {
-				lastRestart = term.FinishedAt.Time
+	scanStatuses := func(list []corev1.ContainerStatus) {
+		for i := range list {
+			cs := &list[i]
+			restarts += cs.RestartCount
+			if term := cs.LastTerminationState.Terminated; term != nil && !term.FinishedAt.IsZero() {
+				if term.FinishedAt.Time.After(lastRestart) {
+					lastRestart = term.FinishedAt.Time
+				}
 			}
 		}
 	}
+	scanStatuses(pod.Status.InitContainerStatuses)
+	scanStatuses(pod.Status.ContainerStatuses)
 
-	// Try previous logs first when container has restarted; fall back cleanly to current logs
+	// Try previous logs first only when the target container itself has restarted; fall back cleanly to current logs
 	// (including when containerd returns an HTTP 200 "unable to retrieve container logs" stub).
+	var targetRestarts int32
+	if target != nil {
+		targetRestarts = target.RestartCount
+	}
 	var logs model.LogBundle
 	if containerName != "" {
-		if restarts > 0 {
+		if targetRestarts > 0 {
 			logs, _ = p.FetchLogs(ctx, pod.Namespace, pod.Name, containerName, true, defaultLogTailLines)
 			if len(logs.Lines) == 0 || isUnavailableLogStub(logs) {
 				if curLogs, curErr := p.FetchLogs(ctx, pod.Namespace, pod.Name, containerName, false, defaultLogTailLines); curErr == nil && len(curLogs.Lines) > 0 && !isUnavailableLogStub(curLogs) {
@@ -483,7 +519,8 @@ func resolveRevisionDiff(
 	replicaSets []appsv1.ReplicaSet,
 	revisions []appsv1.ControllerRevision,
 ) (string, string, *model.RevisionDiff) {
-	if len(pod.OwnerReferences) == 0 {
+	owner := controllerOwnerRef(pod.OwnerReferences)
+	if owner == nil {
 		return "Pod", pod.Name, &model.RevisionDiff{
 			WorkloadKind:     "Pod",
 			WorkloadName:     pod.Name,
@@ -491,7 +528,6 @@ func resolveRevisionDiff(
 		}
 	}
 
-	owner := pod.OwnerReferences[0]
 	switch owner.Kind {
 	case "ReplicaSet":
 		var currRS *appsv1.ReplicaSet
@@ -511,10 +547,14 @@ func resolveRevisionDiff(
 
 		// Find parent Deployment if present.
 		deployName := ""
-		for _, ref := range currRS.OwnerReferences {
-			if ref.Kind == "Deployment" {
-				deployName = ref.Name
-				break
+		if rsOwner := controllerOwnerRef(currRS.OwnerReferences); rsOwner != nil && rsOwner.Kind == "Deployment" {
+			deployName = rsOwner.Name
+		} else {
+			for _, ref := range currRS.OwnerReferences {
+				if ref.Kind == "Deployment" {
+					deployName = ref.Name
+					break
+				}
 			}
 		}
 		if deployName == "" {
@@ -525,8 +565,9 @@ func resolveRevisionDiff(
 			}
 		}
 
-		var siblings []appsv1.ReplicaSet
-		for _, rs := range replicaSets {
+		var siblings []*appsv1.ReplicaSet
+		for i := range replicaSets {
+			rs := &replicaSets[i]
 			for _, ref := range rs.OwnerReferences {
 				if ref.Kind == "Deployment" && ref.Name == deployName {
 					siblings = append(siblings, rs)
@@ -536,18 +577,18 @@ func resolveRevisionDiff(
 		}
 
 		sort.Slice(siblings, func(i, j int) bool {
-			return rsRevisionNumber(&siblings[i]) > rsRevisionNumber(&siblings[j])
+			return rsRevisionNumber(siblings[i]) > rsRevisionNumber(siblings[j])
 		})
 
 		currRev := rsRevisionNumber(currRS)
 		var prevRS *appsv1.ReplicaSet
-		for i := range siblings {
-			if siblings[i].Name == currRS.Name {
+		for _, rs := range siblings {
+			if rs.Name == currRS.Name {
 				continue
 			}
-			rev := rsRevisionNumber(&siblings[i])
+			rev := rsRevisionNumber(rs)
 			if currRev == 0 || rev < currRev {
-				prevRS = &siblings[i]
+				prevRS = rs
 				break
 			}
 		}
@@ -573,8 +614,9 @@ func resolveRevisionDiff(
 		return "Deployment", deployName, diff
 
 	case "StatefulSet", "DaemonSet":
-		var owned []appsv1.ControllerRevision
-		for _, cr := range revisions {
+		var owned []*appsv1.ControllerRevision
+		for i := range revisions {
+			cr := &revisions[i]
 			for _, ref := range cr.OwnerReferences {
 				if ref.Kind == owner.Kind && ref.Name == owner.Name {
 					owned = append(owned, cr)
@@ -592,8 +634,8 @@ func resolveRevisionDiff(
 				NoPreviousReason: fmt.Sprintf("Only %d ControllerRevision(s) found for %s/%s.", len(owned), owner.Kind, owner.Name),
 			}
 		}
-		currSpec, okCurr := extractPodSpecFromRevision(&owned[0])
-		prevSpec, okPrev := extractPodSpecFromRevision(&owned[1])
+		currSpec, okCurr := extractPodSpecFromRevision(owned[0])
+		prevSpec, okPrev := extractPodSpecFromRevision(owned[1])
 		if !okCurr || !okPrev {
 			return owner.Kind, owner.Name, &model.RevisionDiff{
 				WorkloadKind:     owner.Kind,

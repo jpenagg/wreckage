@@ -233,3 +233,50 @@ func TestParseLogsClassification(t *testing.T) {
 		t.Errorf("expected error level on line 2, got %q", lines[2].Level)
 	}
 }
+
+func TestDiffPodSpecsNewContainerAndEquivalentQuantities(t *testing.T) {
+	prev := corev1.PodSpec{
+		Containers: []corev1.Container{
+			{
+				Name:  "app",
+				Image: "ghcr.io/acme/app:v1",
+				Resources: corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{
+						corev1.ResourceMemory: resource.MustParse("1024Mi"),
+						corev1.ResourceCPU:    resource.MustParse("500m"),
+					},
+				},
+			},
+		},
+	}
+	curr := corev1.PodSpec{
+		Containers: []corev1.Container{
+			{
+				Name:  "app",
+				Image: "ghcr.io/acme/app:v1",
+				Resources: corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{
+						corev1.ResourceMemory: resource.MustParse("1Gi"),
+						corev1.ResourceCPU:    resource.MustParse("0.5"),
+					},
+				},
+			},
+			{
+				Name:  "sidecar",
+				Image: "ghcr.io/acme/proxy:v2",
+			},
+		},
+	}
+
+	// Equal numeric quantities (1024Mi == 1Gi, 500m == 0.5) must produce 0 changes.
+	eqDiff := DiffPodSpecs("Deployment", "app", "app", prev, curr, "rev 1", "rev 2", "rs-1", "rs-2")
+	if len(eqDiff.Changes) != 0 {
+		t.Fatalf("expected 0 changes for equivalent resource quantities, got %+v", eqDiff.Changes)
+	}
+
+	// Newly added container must not be diffed against Containers[0] ("app").
+	newDiff := DiffPodSpecs("Deployment", "app", "sidecar", prev, curr, "rev 1", "rev 2", "rs-1", "rs-2")
+	if len(newDiff.Changes) != 1 || newDiff.Changes[0].Field != "container.sidecar" || newDiff.Changes[0].Before != "<not present>" {
+		t.Fatalf("expected single container-added change for sidecar, got %+v", newDiff.Changes)
+	}
+}

@@ -12,6 +12,11 @@ import (
 	"time"
 )
 
+const (
+	maxAPIResponseBytes = 4 * 1024 * 1024
+	maxAPIErrorBytes    = 64 * 1024
+)
+
 // --- Anthropic Messages API (with SSE streaming) ---
 
 type AnthropicBackend struct {
@@ -80,7 +85,7 @@ func (a *AnthropicBackend) AskStream(ctx context.Context, req Request, onChunk f
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(resp.Body)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxAPIErrorBytes))
 		return Response{}, fmt.Errorf("anthropic HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
@@ -106,11 +111,17 @@ func (a *AnthropicBackend) AskStream(ctx context.Context, req Request, onChunk f
 				onChunk(ev.Delta.Text)
 			}
 		}
+		if err := sc.Err(); err != nil {
+			return Response{}, fmt.Errorf("anthropic stream interrupted: %w", err)
+		}
 		text := strings.TrimSpace(out.String())
 		return Response{Text: text, Backend: a.Name(), Actions: ExtractProposedActions(text, a.Name())}, nil
 	}
 
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
+	if err != nil {
+		return Response{}, fmt.Errorf("reading anthropic response: %w", err)
+	}
 	var parsed struct {
 		Content []struct {
 			Type string `json:"type"`
@@ -195,9 +206,9 @@ func (g *GeminiBackend) AskStream(ctx context.Context, req Request, onChunk func
 	}
 	body, _ := json.Marshal(payload)
 
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", g.baseURL, g.model, g.apiKey)
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", g.baseURL, g.model)
 	if onChunk != nil {
-		endpoint = fmt.Sprintf("%s/v1beta/models/%s:streamGenerateContent?alt=sse&key=%s", g.baseURL, g.model, g.apiKey)
+		endpoint = fmt.Sprintf("%s/v1beta/models/%s:streamGenerateContent?alt=sse", g.baseURL, g.model)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
@@ -205,6 +216,7 @@ func (g *GeminiBackend) AskStream(ctx context.Context, req Request, onChunk func
 		return Response{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("x-goog-api-key", g.apiKey)
 
 	resp, err := g.client.Do(httpReq)
 	if err != nil {
@@ -213,7 +225,7 @@ func (g *GeminiBackend) AskStream(ctx context.Context, req Request, onChunk func
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(resp.Body)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxAPIErrorBytes))
 		return Response{}, fmt.Errorf("gemini HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
@@ -243,11 +255,17 @@ func (g *GeminiBackend) AskStream(ctx context.Context, req Request, onChunk func
 				}
 			}
 		}
+		if err := sc.Err(); err != nil {
+			return Response{}, fmt.Errorf("gemini stream interrupted: %w", err)
+		}
 		text := strings.TrimSpace(out.String())
 		return Response{Text: text, Backend: g.Name(), Actions: ExtractProposedActions(text, g.Name())}, nil
 	}
 
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
+	if err != nil {
+		return Response{}, fmt.Errorf("reading gemini response: %w", err)
+	}
 	var parsed struct {
 		Candidates []struct {
 			Content struct {
@@ -343,7 +361,7 @@ func (o *OpenAIBackend) AskStream(ctx context.Context, req Request, onChunk func
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(resp.Body)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxAPIErrorBytes))
 		return Response{}, fmt.Errorf("%s HTTP %d: %s", o.label, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
@@ -375,11 +393,17 @@ func (o *OpenAIBackend) AskStream(ctx context.Context, req Request, onChunk func
 				}
 			}
 		}
+		if err := sc.Err(); err != nil {
+			return Response{}, fmt.Errorf("%s stream interrupted: %w", o.label, err)
+		}
 		text := strings.TrimSpace(out.String())
 		return Response{Text: text, Backend: o.Name(), Actions: ExtractProposedActions(text, o.Name())}, nil
 	}
 
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
+	if err != nil {
+		return Response{}, fmt.Errorf("reading %s response: %w", o.label, err)
+	}
 	var parsed struct {
 		Choices []struct {
 			Message struct {

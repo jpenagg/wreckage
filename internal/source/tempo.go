@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -101,7 +102,7 @@ func (t *TempoSource) Fetch(ctx context.Context, _ string) (FetchResult, error) 
 	}
 
 	var parsed tempoSearchResponse
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSourceResponseBytes)).Decode(&parsed); err != nil {
 		return FetchResult{}, fmt.Errorf("decoding tempo response: %w", err)
 	}
 
@@ -166,7 +167,7 @@ func (t *TempoSource) fetchTraceSpans(ctx context.Context, baseURL, traceID stri
 	defer resp.Body.Close()
 
 	var detail tempoTraceDetail
-	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSourceResponseBytes)).Decode(&detail); err != nil {
 		return nil, ""
 	}
 

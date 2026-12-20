@@ -47,7 +47,15 @@ func DiffPodSpecs(
 	prevC := findContainerSpec(prevSpec, containerName)
 	currC := findContainerSpec(currSpec, containerName)
 
-	if prevC != nil && currC != nil {
+	if prevC == nil && currC != nil {
+		diff.Changes = append(diff.Changes, model.DiffChange{
+			Category: "image",
+			Field:    "container." + currC.Name,
+			Before:   "<not present>",
+			After:    currC.Image,
+			Note:     "container added",
+		})
+	} else if prevC != nil && currC != nil {
 		// 1. Image
 		if prevC.Image != currC.Image {
 			diff.Changes = append(diff.Changes, model.DiffChange{
@@ -182,6 +190,12 @@ func AnnotateSuspectChanges(diff *model.RevisionDiff, badge model.StatusBadge) s
 }
 
 func findContainerSpec(spec corev1.PodSpec, name string) *corev1.Container {
+	if name == "" {
+		if len(spec.Containers) > 0 {
+			return &spec.Containers[0]
+		}
+		return nil
+	}
 	for i := range spec.Containers {
 		if spec.Containers[i].Name == name {
 			return &spec.Containers[i]
@@ -192,9 +206,6 @@ func findContainerSpec(spec corev1.PodSpec, name string) *corev1.Container {
 			return &spec.InitContainers[i]
 		}
 	}
-	if len(spec.Containers) > 0 {
-		return &spec.Containers[0]
-	}
 	return nil
 }
 
@@ -204,6 +215,24 @@ func diffResource(diff *model.RevisionDiff, field string, prev, curr *resource.Q
 	if prevZero && currZero {
 		return
 	}
+
+	note := ""
+	if !prevZero && !currZero {
+		cmp := curr.Cmp(*prev)
+		if cmp == 0 {
+			return
+		}
+		if cmp < 0 {
+			note = "decreased"
+		} else {
+			note = "increased"
+		}
+	} else if prevZero && !currZero {
+		note = "added"
+	} else {
+		note = "removed"
+	}
+
 	prevStr := "<unset>"
 	currStr := "<unset>"
 	if !prevZero {
@@ -211,23 +240,6 @@ func diffResource(diff *model.RevisionDiff, field string, prev, curr *resource.Q
 	}
 	if !currZero {
 		currStr = curr.String()
-	}
-	if prevStr == currStr {
-		return
-	}
-
-	note := ""
-	if !prevZero && !currZero {
-		cmp := curr.Cmp(*prev)
-		if cmp < 0 {
-			note = "decreased"
-		} else if cmp > 0 {
-			note = "increased"
-		}
-	} else if prevZero && !currZero {
-		note = "added"
-	} else {
-		note = "removed"
 	}
 
 	diff.Changes = append(diff.Changes, model.DiffChange{
@@ -478,8 +490,9 @@ func shortImage(img string) string {
 }
 
 func shortVal(v string) string {
-	if len(v) > 40 {
-		return v[:37] + "..."
+	runes := []rune(v)
+	if len(runes) > 40 {
+		return string(runes[:37]) + "..."
 	}
 	return v
 }

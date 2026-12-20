@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -61,7 +62,7 @@ func (r *RemoteSource) ContextInfo(ctx context.Context) model.ClusterInfo {
 	var info struct {
 		Cluster model.ClusterInfo `json:"cluster"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSourceResponseBytes)).Decode(&info); err != nil {
 		return fallback
 	}
 	if info.Cluster.Context == "" {
@@ -101,7 +102,7 @@ func (r *RemoteSource) Fetch(ctx context.Context, namespace string) (FetchResult
 	}
 
 	var snap Snapshot
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxRemoteSnapshotBytes)).Decode(&snap); err != nil {
 		return FetchResult{}, fmt.Errorf("decoding server snapshot: %w", err)
 	}
 	return FetchResult{Incidents: snap.Incidents}, nil
@@ -128,7 +129,7 @@ func (r *RemoteSource) ListNamespaces(ctx context.Context) ([]string, error) {
 	var payload struct {
 		Namespaces []string `json:"namespaces"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSourceResponseBytes)).Decode(&payload); err != nil {
 		return nil, err
 	}
 	return payload.Namespaces, nil
@@ -163,7 +164,7 @@ func (r *RemoteSource) FetchLogs(ctx context.Context, namespace, pod, container 
 	}
 
 	var bundle model.LogBundle
-	if err := json.NewDecoder(resp.Body).Decode(&bundle); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSourceResponseBytes)).Decode(&bundle); err != nil {
 		return model.LogBundle{Error: err.Error()}, err
 	}
 	return bundle, nil

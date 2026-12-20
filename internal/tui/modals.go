@@ -47,7 +47,17 @@ func (m Model) renderActionModal() string {
 	}
 	lines = append(lines, header, "")
 
-	for i, act := range inc.ProposedActions {
+	maxShow := 4
+	if m.height >= 34 {
+		maxShow = 6
+	}
+	start, end := visibleWindow(len(inc.ProposedActions), m.actionCursor, maxShow)
+	if len(inc.ProposedActions) > maxShow {
+		lines = append(lines, styleMuted.Render(fmt.Sprintf("Showing %d-%d of %d actions (j/k to scroll)", start+1, end, len(inc.ProposedActions))))
+	}
+
+	for i := start; i < end; i++ {
+		act := inc.ProposedActions[i]
 		prefix := "  "
 		if i == m.actionCursor {
 			prefix = styleAccent.Render("▌ ")
@@ -174,8 +184,19 @@ func (m Model) renderHelpModal() string {
 
 func (m Model) renderNamespaceModal() string {
 	var lines []string
-	lines = append(lines, styleBright.Render("Select Namespace"), "")
-	for i, ns := range m.namespaces {
+	maxShow := 14
+	if m.height > 0 {
+		maxShow = maxInt(5, minInt(16, m.height-10))
+	}
+	start, end := visibleWindow(len(m.namespaces), m.nsCursor, maxShow)
+
+	title := styleBright.Render("Select Namespace")
+	if len(m.namespaces) > maxShow {
+		title += "  " + styleMuted.Render(fmt.Sprintf("(%d-%d of %d)", start+1, end, len(m.namespaces)))
+	}
+	lines = append(lines, title, "")
+	for i := start; i < end; i++ {
+		ns := m.namespaces[i]
 		label := ns
 		if label == "" {
 			label = "<all namespaces>"
@@ -187,8 +208,31 @@ func (m Model) renderNamespaceModal() string {
 		}
 		lines = append(lines, prefix+label)
 	}
-	lines = append(lines, "", styleMuted.Render("Enter to select · Esc to cancel"))
+	lines = append(lines, "", styleMuted.Render("j/k select · Enter apply · Esc cancel"))
 	return styleModal.Render(strings.Join(lines, "\n"))
+}
+
+func visibleWindow(total, cursor, maxShow int) (start, end int) {
+	if total <= 0 || maxShow <= 0 {
+		return 0, 0
+	}
+	if total <= maxShow {
+		return 0, total
+	}
+	if cursor >= maxShow {
+		start = cursor - maxShow + 1
+	}
+	if start+maxShow > total {
+		start = total - maxShow
+	}
+	if start < 0 {
+		start = 0
+	}
+	end = start + maxShow
+	if end > total {
+		end = total
+	}
+	return start, end
 }
 
 func clampLines(raw string, maxLines, maxCols int) []string {

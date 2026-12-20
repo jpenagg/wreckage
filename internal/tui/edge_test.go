@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -129,5 +130,94 @@ func TestTUITinyTerminalNeverPanicsOrOverflows(t *testing.T) {
 			m = updated.(Model)
 			assertFitsTerminal(t, m.View(), dim[0], dim[1], "extreme-size")
 		}
+	}
+}
+
+func TestTUIRegressionNegativeSpanPaletteCtrlPStaleSeqAndManyNamespaces(t *testing.T) {
+	reg := source.NewDemoRegistry("")
+	snap, err := reg.Collect(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Inject a trace span with negative StartMs — must never panic in renderTracesTab.
+	snap.Incidents[0].Traces = append(snap.Incidents[0].Traces, model.Trace{
+		TraceID:    "neg-span-trace",
+		Source:     "tempo",
+		Operation:  "GET /skew",
+		DurationMs: 100,
+		Status:     "error",
+		Spans: []model.Span{
+			{SpanID: "s1", Service: "api", Operation: "clock-skew", StartMs: -25, DurationMs: 40, Error: true},
+		},
+	})
+
+	guard := safety.NewGuard(false, filepath.Join(t.TempDir(), "audit.log"))
+	m := New(reg, agent.NewDemoBackend(), config.AgentConfig{}, guard, "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 26})
+	m = updated.(Model)
+	updated, _ = m.Update(snapshotLoadedMsg{snapshot: snap})
+	m = updated.(Model)
+
+	// Render traces tab with negative StartMs.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	m = updated.(Model)
+	assertFitsTerminal(t, m.View(), 100, 26, "negative StartMs trace")
+
+	// Ctrl+P inside Command Palette must move cursor up, NOT open Connect AI Picker.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune(" ")})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = updated.(Model)
+	if m.paletteCur != 1 {
+		t.Fatalf("expected paletteCur=1 after Down, got %d", m.paletteCur)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	m = updated.(Model)
+	if m.showAgentPicker || !m.showPalette || m.paletteCur != 0 {
+		t.Fatalf("Ctrl+P in palette should move up without opening agent picker: showAgent=%v showPalette=%v cur=%d", m.showAgentPicker, m.showPalette, m.paletteCur)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+
+	// Stale snapshot with older seq must be ignored.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m = updated.(Model)
+	staleSeq := m.snapshotSeq - 1
+	updated, _ = m.Update(snapshotLoadedMsg{seq: staleSeq, snapshot: source.Snapshot{}})
+	m = updated.(Model)
+	if len(m.incidents) == 0 {
+		t.Fatalf("stale snapshot overwrote current incidents")
+	}
+
+	// Typing Enter while agent is busy must preserve prompt text.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	m = updated.(Model)
+	m.agentPendingID = snap.Incidents[0].ID
+	m.promptInput.SetValue("follow up question")
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if m.promptInput.Value() != "follow up question" {
+		t.Fatalf("prompt input was wiped while agent was busy: got %q", m.promptInput.Value())
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+
+	// Namespace modal with 50 namespaces must fit inside terminal height via windowing.
+	var manyNS []string
+	for i := 0; i < 50; i++ {
+		manyNS = append(manyNS, fmt.Sprintf("ns-%02d", i))
+	}
+	updated, _ = m.Update(namespacesLoadedMsg{namespaces: manyNS})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	m = updated.(Model)
+	assertFitsTerminal(t, m.View(), 100, 26, "50-namespace modal")
+
+	// truncate must respect maxLen <= 3.
+	if got := truncate("checkout-api", 3); len([]rune(got)) > 3 {
+		t.Fatalf("truncate failed for maxLen=3: got %q", got)
+	}
+	if got := truncate("checkout-api", 1); len([]rune(got)) > 1 {
+		t.Fatalf("truncate failed for maxLen=1: got %q", got)
 	}
 }

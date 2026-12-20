@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jpenagg/wreckage/internal/config"
 	"github.com/jpenagg/wreckage/internal/export"
@@ -116,7 +117,7 @@ func BuildSystemPrompt(req Request, extra string) string {
 	ctxMD := export.RenderMarkdown(req.Incident, req.Cluster)
 	const maxContextBytes = 16 * 1024
 	if len(ctxMD) > maxContextBytes {
-		ctxMD = ctxMD[:maxContextBytes] + "\n\n... (context truncated at 16KB)\n"
+		ctxMD = truncateUTF8Bytes(ctxMD, maxContextBytes) + "\n\n... (context truncated at 16KB)\n"
 	}
 	b.WriteString(ctxMD)
 	return b.String()
@@ -143,10 +144,7 @@ func ExtractProposedActions(text, backendName string) []model.ProposedAction {
 				continue
 			}
 			seen[line] = struct{}{}
-			title := line
-			if len(title) > 54 {
-				title = title[:51] + "..."
-			}
+			title := truncateRunes(line, 54)
 			actions = append(actions, model.ProposedAction{
 				Title:   title,
 				Command: line,
@@ -166,4 +164,26 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }

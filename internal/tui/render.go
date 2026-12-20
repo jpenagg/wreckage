@@ -273,6 +273,9 @@ func renderTracesTab(inc model.Incident, width int) string {
 
 			startCol := int(math.Round((sp.StartMs / total) * float64(barW)))
 			spanCols := int(math.Round((sp.DurationMs / total) * float64(barW)))
+			if startCol < 0 {
+				startCol = 0
+			}
 			if spanCols < 1 {
 				spanCols = 1
 			}
@@ -539,28 +542,12 @@ func renderNodePodTab(inc model.Incident, _ int) string {
 	return b.String()
 }
 
-func renderAgentConversation(
-	msgs []model.AgentMessage,
-	inc model.Incident,
-	thinking bool,
-	streamBuf string,
-	backendName string,
-	startedAt time.Time,
-	spinView string,
-	width int,
-) string {
+func renderChatHistory(msgs []model.AgentMessage, width int) string {
+	if len(msgs) == 0 {
+		return ""
+	}
 	var b strings.Builder
 	wrapW := maxInt(20, width-2)
-
-	if len(msgs) == 0 && !thinking {
-		sources := strings.Join(inc.Sources, ", ")
-		if sources == "" {
-			sources = "incident context"
-		}
-		b.WriteString(styleMuted.Render(fmt.Sprintf("Ask anything about %s — redacted context attached (%s).", inc.CanonicalService(), sources)))
-		return b.String()
-	}
-
 	for _, msg := range msgs {
 		switch msg.Role {
 		case "user":
@@ -575,6 +562,33 @@ func renderAgentConversation(
 			b.WriteString(styleCritical.Render("Error: ") + lipgloss.NewStyle().Foreground(colorCritical).Width(wrapW-7).Render(msg.Content) + "\n\n")
 		}
 	}
+	return b.String()
+}
+
+func renderAgentConversation(
+	cachedHistory string,
+	msgCount int,
+	inc model.Incident,
+	thinking bool,
+	streamBuf string,
+	backendName string,
+	startedAt time.Time,
+	spinView string,
+	width int,
+) string {
+	var b strings.Builder
+	wrapW := maxInt(20, width-2)
+
+	if msgCount == 0 && !thinking {
+		sources := strings.Join(inc.Sources, ", ")
+		if sources == "" {
+			sources = "incident context"
+		}
+		b.WriteString(styleMuted.Render(fmt.Sprintf("Ask anything about %s — redacted context attached (%s).", inc.CanonicalService(), sources)))
+		return b.String()
+	}
+
+	b.WriteString(cachedHistory)
 
 	if thinking {
 		if strings.TrimSpace(streamBuf) != "" {
@@ -701,12 +715,15 @@ func formatAge(t time.Time) string {
 }
 
 func truncate(s string, maxLen int) string {
-	if maxLen <= 3 {
-		return s
+	if maxLen <= 0 {
+		return ""
 	}
 	runes := []rune(s)
 	if len(runes) <= maxLen {
 		return s
+	}
+	if maxLen == 1 {
+		return "…"
 	}
 	return string(runes[:maxLen-1]) + "…"
 }

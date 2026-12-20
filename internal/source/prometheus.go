@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -66,7 +67,7 @@ func (p *PrometheusSource) Fetch(ctx context.Context, namespace string) (FetchRe
 	}
 
 	var parsed promAlertsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSourceResponseBytes)).Decode(&parsed); err != nil {
 		return FetchResult{}, fmt.Errorf("decoding prometheus alerts: %w", err)
 	}
 

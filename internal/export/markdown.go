@@ -1,6 +1,7 @@
 package export
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -161,11 +162,12 @@ func RenderMarkdown(inc model.Incident, cluster model.ClusterInfo) string {
 			b.WriteString("_No log lines captured._\n\n")
 		}
 	} else {
-		fmt.Fprintf(&b, "Source: `%s` logs for `%s` (last %d lines)\n\n```text\n", inc.Logs.Source, inc.Logs.Container, len(inc.Logs.Lines))
 		start := 0
 		if len(inc.Logs.Lines) > 40 {
 			start = len(inc.Logs.Lines) - 40
 		}
+		shownCount := len(inc.Logs.Lines) - start
+		fmt.Fprintf(&b, "Source: `%s` logs for `%s` (last %d lines)\n\n```text\n", inc.Logs.Source, inc.Logs.Container, shownCount)
 		for _, l := range inc.Logs.Lines[start:] {
 			if l.Timestamp != "" {
 				fmt.Fprintf(&b, "%s %s\n", l.Timestamp, l.Text)
@@ -201,22 +203,30 @@ func CopyToClipboard(text string) bool {
 		candidates = [][]string{{"pbcopy"}}
 	} else {
 		if os.Getenv("WAYLAND_DISPLAY") != "" {
-			candidates = append(candidates, []string{"wl-copy"})
+			candidates = [][]string{
+				{"wl-copy"},
+				{"xclip", "-selection", "clipboard"},
+				{"xsel", "--clipboard", "--input"},
+			}
+		} else {
+			candidates = [][]string{
+				{"xclip", "-selection", "clipboard"},
+				{"xsel", "--clipboard", "--input"},
+				{"wl-copy"},
+			}
 		}
-		candidates = append(candidates,
-			[]string{"wl-copy"},
-			[]string{"xclip", "-selection", "clipboard"},
-			[]string{"xsel", "--clipboard", "--input"},
-		)
 	}
 
 	for _, args := range candidates {
 		if _, err := exec.LookPath(args[0]); err != nil {
 			continue
 		}
-		cmd := exec.Command(args[0], args[1:]...)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 		cmd.Stdin = strings.NewReader(text)
-		if err := cmd.Run(); err == nil {
+		err := cmd.Run()
+		cancel()
+		if err == nil {
 			return true
 		}
 	}

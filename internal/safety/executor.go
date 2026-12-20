@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jpenagg/wreckage/internal/model"
@@ -38,8 +39,12 @@ type AuditEntry struct {
 	Error      string    `json:"error,omitempty"`
 }
 
+const maxExecOutputBytes = 256 * 1024
+
 // Guard enforces Read-Only vs. Elevated mode, classifies command risk, and audit-logs executions.
 type Guard struct {
+	mu           sync.RWMutex
+	auditMu      sync.Mutex
 	mode         model.PrivilegeMode
 	auditLogPath string
 	demoDryRun   bool
@@ -59,27 +64,37 @@ func NewGuard(allowActions bool, auditLogPath string) *Guard {
 
 // SetDemoDryRun prevents elevated executions from running real shell commands during --demo sessions.
 func (g *Guard) SetDemoDryRun(enabled bool) {
+	g.mu.Lock()
 	g.demoDryRun = enabled
+	g.mu.Unlock()
 }
 
 func (g *Guard) IsDemoDryRun() bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
 	return g.demoDryRun
 }
 
 func (g *Guard) Mode() model.PrivilegeMode {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
 	return g.mode
 }
 
 func (g *Guard) IsElevated() bool {
-	return g.mode == model.ModeElevated
+	return g.Mode() == model.ModeElevated
 }
 
 func (g *Guard) Elevate() {
+	g.mu.Lock()
 	g.mode = model.ModeElevated
+	g.mu.Unlock()
 }
 
 func (g *Guard) DropPrivileges() {
+	g.mu.Lock()
 	g.mode = model.ModeReadOnly
+	g.mu.Unlock()
 }
 
 // ClassifyRisk inspects a shell command and returns "low", "medium", or "high".
@@ -144,12 +159,9 @@ func (g *Guard) Execute(ctx context.Context, incidentID string, action model.Pro
 	}
 
 	start := time.Now()
-	risk := action.Risk
-	if risk == "" {
-		risk = ClassifyRisk(command)
-	}
+	risk := maxRisk(ClassifyRisk(command), action.Risk)
 
-	if g.demoDryRun {
+	if g.IsDemoDryRun() {
 		res := ExecResult{
 			Command:    command,
 			ExitCode:   0,
@@ -172,9 +184,9 @@ func (g *Guard) Execute(ctx context.Context, incidentID string, action model.Pro
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, "bash", "-c", command)
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	buf := &limitedBuffer{limit: maxExecOutputBytes}
+	cmd.Stdout = buf
+	cmd.Stderr = buf
 
 	err := cmd.Run()
 	dur := time.Since(start)
@@ -217,6 +229,8 @@ func (g *Guard) writeAudit(entry AuditEntry) error {
 	if g.auditLogPath == "" {
 		return nil
 	}
+	g.auditMu.Lock()
+	defer g.auditMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(g.auditLogPath), 0o700); err != nil {
 		return err
 	}
@@ -231,4 +245,64 @@ func (g *Guard) writeAudit(entry AuditEntry) error {
 	defer f.Close()
 	_, err = f.Write(append(line, '\n'))
 	return err
+}
+
+func riskRank(risk string) int {
+	switch strings.ToLower(strings.TrimSpace(risk)) {
+	case "high":
+		return 3
+	case "medium":
+		return 2
+	case "low":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func maxRisk(a, b string) string {
+	if riskRank(b) > riskRank(a) {
+		return strings.ToLower(strings.TrimSpace(b))
+	}
+	if riskRank(a) > 0 {
+		return strings.ToLower(strings.TrimSpace(a))
+	}
+	return "low"
+}
+
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	origLen := len(p)
+	if l.limit <= 0 {
+		_, err := l.buf.Write(p)
+		return origLen, err
+	}
+	rem := l.limit - l.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			p = p[:rem]
+			l.truncated = true
+		}
+		_, _ = l.buf.Write(p)
+	} else {
+		l.truncated = true
+	}
+	return origLen, nil
+}
+
+func (l *limitedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.truncated {
+		return l.buf.String() + "\n... (output truncated)"
+	}
+	return l.buf.String()
 }

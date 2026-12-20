@@ -60,3 +60,36 @@ safety:
 		t.Errorf("expected agent provider anthropic, got %q", cfg.Agent.Provider)
 	}
 }
+
+func TestLoadExpandsEnvAfterYAMLAndPreservesBareDollarVars(t *testing.T) {
+	// Value contains YAML-significant characters (colon + newline) that would corrupt raw YAML if expanded pre-parse.
+	t.Setenv("WRECKAGE_SPECIAL_SECRET", "pass:with:colons\nand-newline")
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	yamlContent := `
+sources:
+  - name: loki
+    type: loki
+    url: http://loki.internal:3100
+    headers:
+      X-Secret: "${WRECKAGE_SPECIAL_SECRET}"
+    options:
+      query: '{namespace="prod"} |~ "err=$1" # keep $__rate_interval'
+`
+	if err := os.WriteFile(path, []byte(yamlContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, _, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed on YAML-special env value: %v", err)
+	}
+	if cfg.Sources[0].Headers["X-Secret"] != "pass:with:colons\nand-newline" {
+		t.Fatalf("unexpected expanded header: %q", cfg.Sources[0].Headers["X-Secret"])
+	}
+	wantQuery := `{namespace="prod"} |~ "err=$1" # keep $__rate_interval`
+	if cfg.Sources[0].Options["query"] != wantQuery {
+		t.Fatalf("bare $ references were corrupted: got %q, want %q", cfg.Sources[0].Options["query"], wantQuery)
+	}
+}

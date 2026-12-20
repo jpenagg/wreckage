@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
@@ -202,23 +203,79 @@ func consumeOpenCodeJSON(r io.Reader, onChunk func(string)) string {
 
 func consumeRawStream(r io.Reader, onChunk func(string)) string {
 	var out strings.Builder
+	var pending []byte
 	buf := make([]byte, 512)
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			chunk := stripANSI(string(buf[:n]))
-			if chunk != "" {
-				out.WriteString(chunk)
-				if onChunk != nil {
-					onChunk(chunk)
+			pending = append(pending, buf[:n]...)
+			emitLen := safeChunkBoundary(pending)
+			if emitLen > 0 {
+				chunk := stripANSI(string(pending[:emitLen]))
+				if chunk != "" {
+					out.WriteString(chunk)
+					if onChunk != nil {
+						onChunk(chunk)
+					}
 				}
+				pending = append(pending[:0], pending[emitLen:]...)
 			}
 		}
 		if err != nil {
+			if len(pending) > 0 {
+				chunk := stripANSI(string(pending))
+				if chunk != "" {
+					out.WriteString(chunk)
+					if onChunk != nil {
+						onChunk(chunk)
+					}
+				}
+			}
 			break
 		}
 	}
 	return out.String()
+}
+
+// safeChunkBoundary returns the largest prefix length of b that does not cut through
+// a trailing incomplete UTF-8 sequence or an unterminated ANSI CSI escape sequence.
+func safeChunkBoundary(b []byte) int {
+	cut := len(b)
+
+	// Hold back any trailing incomplete ANSI CSI escape sequence (e.g. "\x1b", "\x1b[31").
+	if escIdx := bytes.LastIndexByte(b, 0x1b); escIdx >= 0 && len(b)-escIdx <= 32 {
+		tail := b[escIdx:]
+		if isIncompleteCSI(tail) {
+			cut = escIdx
+		}
+	}
+
+	// Hold back up to 3 trailing bytes if they form an incomplete multi-byte UTF-8 rune.
+	for hold := 1; hold <= 3 && hold <= cut; hold++ {
+		if utf8.RuneStart(b[cut-hold]) {
+			if !utf8.FullRune(b[cut-hold : cut]) {
+				cut -= hold
+			}
+			break
+		}
+	}
+	return cut
+}
+
+func isIncompleteCSI(tail []byte) bool {
+	if len(tail) == 1 {
+		return true // bare ESC
+	}
+	if tail[1] != '[' {
+		return false
+	}
+	for i := 2; i < len(tail); i++ {
+		c := tail[i]
+		if c >= '@' && c <= '~' {
+			return false // CSI sequence terminated
+		}
+	}
+	return true
 }
 
 func stripANSI(s string) string {

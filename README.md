@@ -156,7 +156,7 @@ Plugins receive `{"action":"list"|"enrich","namespace":"...","service":"..."}` o
 | `Space` or `:` | Open Command Palette (fuzzy-search any action) |
 | `j` / `k` or `↑` / `↓` | Select signal (inbox) or scroll (evidence) |
 | `J` / `K` or `PgUp` / `PgDn` | Scroll evidence without leaving inbox |
-| `Tab` | Cycle focus: Signals → Evidence → AI Prompt → Signals |
+| `Tab` / `Shift+Tab` | Cycle focus forward / backward: Signals ↔ Evidence ↔ AI Prompt |
 | `1` – `6` | `Diff` / `Logs` / `Traces` / `Alerts` / `Timeline` / `Node` |
 | `a` | Focus per-signal AI prompt (`Esc` or `Tab` returns to signals) |
 | `z` / `Z` | Full-height Evidence box · Full-height AI box (ideal for laptops) |

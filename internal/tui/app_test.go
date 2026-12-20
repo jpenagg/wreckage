@@ -189,13 +189,32 @@ func TestTUIv2MultiSourceAgentAndSafetyWorkflow(t *testing.T) {
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = updated.(Model)
 
-	// Test Tab exiting AI prompt back to signals inbox.
+	// Test Tab exiting AI prompt back to signals inbox, and Shift+Tab reversing focus cleanly.
+	m.rightLayout = layoutSplit
+	m.resizeViewports()
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
 	m = updated.(Model)
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	m = updated.(Model)
 	if m.focus != focusInbox || m.promptInput.Focused() {
 		t.Fatal("expected Tab from AI prompt to return focus to signals inbox")
+	}
+
+	// Shift+Tab from Inbox -> AI Prompt -> Evidence -> Inbox.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	m = updated.(Model)
+	if m.focus != focusAgent || !m.promptInput.Focused() {
+		t.Fatalf("expected Shift+Tab from inbox to focus AI prompt, got focus=%v focused=%v", m.focus, m.promptInput.Focused())
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	m = updated.(Model)
+	if m.focus != focusDetail || m.promptInput.Focused() {
+		t.Fatalf("expected Shift+Tab from AI prompt to focus Evidence and blur prompt, got focus=%v focused=%v", m.focus, m.promptInput.Focused())
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	m = updated.(Model)
+	if m.focus != focusInbox {
+		t.Fatalf("expected Shift+Tab from Evidence to focus Inbox, got focus=%v", m.focus)
 	}
 
 	// Laptop & compact terminal border-integrity check across all 3 layouts (no clipped bottom borders!).

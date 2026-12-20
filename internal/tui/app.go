@@ -693,6 +693,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.promptInput.Blur()
 			m.focus = focusInbox
 			return m, nil
+		case "shift+tab":
+			m.promptInput.Blur()
+			if m.rightLayout == layoutAgentFull {
+				m.focus = focusInbox
+			} else {
+				m.focus = focusDetail
+			}
+			return m, nil
 		case "ctrl+a":
 			m.cycleRightLayout()
 			if m.rightLayout == layoutEvidenceFull {
@@ -853,7 +861,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.viewport.GotoTop()
 		m.syncEvidenceViewport()
 		return m, nil
-	case "[", "shift+tab":
+	case "[":
 		m.activeTab = (m.activeTab + tabCount - 1) % tabCount
 		m.viewport.GotoTop()
 		m.syncEvidenceViewport()
@@ -887,6 +895,31 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, textinput.Blink
 		default:
 			m.focus = focusInbox
+		}
+		return m, nil
+	case "shift+tab":
+		switch m.focus {
+		case focusInbox:
+			m.focus = focusAgent
+			if m.rightLayout == layoutEvidenceFull {
+				if m.height >= 32 {
+					m.rightLayout = layoutSplit
+				} else {
+					m.rightLayout = layoutAgentFull
+				}
+				m.resizeViewports()
+				m.syncAllViewports()
+			}
+			m.promptInput.Focus()
+			return m, textinput.Blink
+		case focusDetail:
+			m.focus = focusInbox
+		default:
+			if m.rightLayout == layoutAgentFull {
+				m.focus = focusInbox
+			} else {
+				m.focus = focusDetail
+			}
 		}
 		return m, nil
 	case "enter", "l", "right":

@@ -158,7 +158,7 @@ func (m Model) renderHelpModal() string {
 		"  Space / :         Open Command Palette (search any action)",
 		"  j / k, ↑ / ↓      Select signal (inbox) or scroll (evidence)",
 		"  J / K, PgUp/PgDn  Scroll evidence pane without leaving inbox",
-		"  Tab               Cycle focus: Signals → Evidence → AI Prompt → Signals",
+		"  Tab / Shift+Tab   Cycle focus forward / backward (Signals ↔ Evidence ↔ AI)",
 		"  1 - 6             Diff / Logs / Traces / Alerts / Timeline / Node",
 		"  [ / ]             Cycle tabs left / right",
 		"",

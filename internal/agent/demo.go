@@ -93,15 +93,16 @@ func (d *DemoBackend) Ask(_ context.Context, req Request) (Response, error) {
 		}
 
 	case strings.Contains(q, "rollback") || strings.Contains(q, "fix") || strings.Contains(q, "mitigat") || strings.Contains(q, "command"):
+		kubectl := req.Cluster.KubectlPrefix()
 		if inc.WorkloadKind == "Deployment" && inc.RevisionDiff != nil && len(inc.RevisionDiff.Changes) > 0 {
 			fmt.Fprintf(&b, "Fastest safe mitigation for `%s` is rolling back `%s` to `%s`:\n\n",
 				svc, inc.RevisionDiff.CurrentRevision, inc.RevisionDiff.PreviousRevision)
-			fmt.Fprintf(&b, "```bash\nkubectl rollout undo deployment/%s -n %s\n```\n\n", inc.WorkloadName, inc.Namespace)
-			fmt.Fprintf(&b, "Verify recovery:\n```bash\nkubectl rollout status deployment/%s -n %s\n```", inc.WorkloadName, inc.Namespace)
+			fmt.Fprintf(&b, "```bash\n%s rollout undo deployment/%s -n %s\n```\n\n", kubectl, inc.WorkloadName, inc.Namespace)
+			fmt.Fprintf(&b, "Verify recovery:\n```bash\n%s rollout status deployment/%s -n %s\n```", kubectl, inc.WorkloadName, inc.Namespace)
 		} else if len(inc.ProposedActions) > 0 {
 			fmt.Fprintf(&b, "Recommended action for `%s` (%s):\n\n```bash\n%s\n```", svc, inc.ProposedActions[0].Reason, inc.ProposedActions[0].Command)
 		} else {
-			fmt.Fprintf(&b, "Inspect live workload state for `%s`:\n\n```bash\nkubectl describe pod %s -n %s\n```", svc, inc.PodName, inc.Namespace)
+			fmt.Fprintf(&b, "Inspect live workload state for `%s`:\n\n```bash\n%s describe pod %s -n %s\n```", svc, kubectl, inc.PodName, inc.Namespace)
 		}
 
 	default:

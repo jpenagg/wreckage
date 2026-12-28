@@ -75,12 +75,14 @@ type agentStreamEvent struct {
 }
 
 type agentStreamMsg struct {
+	reqID      int
 	incidentID string
 	ev         agentStreamEvent
 	ch         <-chan agentStreamEvent
 }
 
 type agentReplyMsg struct {
+	reqID      int
 	incidentID string
 	resp       agent.Response
 	err        error
@@ -92,6 +94,10 @@ type actionExecutedMsg struct {
 }
 
 type clearToastMsg struct {
+	seq int
+}
+
+type watchTickMsg struct {
 	seq int
 }
 
@@ -126,13 +132,16 @@ type Model struct {
 	errorsOnly bool
 	wrapLogs   bool
 
-	loading     bool
-	logsLoading bool
-	loadErr     string
-	lastRefresh time.Time
-	snapshotSeq int
-	logsSeq     int
-	toastSeq    int
+	loading       bool
+	logsLoading   bool
+	loadErr       string
+	lastRefresh   time.Time
+	snapshotSeq   int
+	logsSeq       int
+	toastSeq      int
+	watchInterval time.Duration
+	watchPaused   bool
+	watchSeq      int
 
 	width  int
 	height int
@@ -140,13 +149,18 @@ type Model struct {
 	viewport viewport.Model
 	spinner  spinner.Model
 
-	// Filter state
-	filtering   bool
-	filterInput textinput.Model
+	// Filter state (inbox + in-log search)
+	filtering      bool
+	filterInput    textinput.Model
+	logFiltering   bool
+	logFilterInput textinput.Model
 
-	// Embedded per-signal AI Agent box & right-column vertical layout
+	// Embedded per-signal AI Agent drawer (hidden by default; opened on demand with 'a')
 	rightLayout       rightLayout
+	preAIFocus        focusPane
 	agentPendingID    string
+	agentReqID        int
+	agentCancel       context.CancelFunc
 	agentStartedAt    time.Time
 	agentStreamChunks []string
 	agentStreamLen    int
@@ -199,8 +213,14 @@ func New(reg *source.Registry, backend agent.Backend, agentCfg config.AgentConfi
 	fi.CharLimit = 64
 	fi.Width = 28
 
+	lfi := textinput.New()
+	lfi.Placeholder = "search logs... (Enter apply, Esc clear)"
+	lfi.CharLimit = 80
+	lfi.Width = 40
+	lfi.Prompt = ""
+
 	pi := textinput.New()
-	pi.Placeholder = "Ask about this signal... (Enter send, Esc/Tab exit)"
+	pi.Placeholder = "Ask about this signal... (Enter send, Esc close)"
 	pi.CharLimit = 512
 	pi.Width = 56
 	pi.Prompt = "› "
@@ -230,30 +250,47 @@ func New(reg *source.Registry, backend agent.Backend, agentCfg config.AgentConfi
 	avp.Style = lipgloss.NewStyle().Background(colorBgPanel)
 
 	return Model{
-		registry:      reg,
-		agentBackend:  backend,
-		agentCfg:      agentCfg,
-		guard:         guard,
-		cluster:       reg.ContextInfo(),
-		namespace:     namespace,
-		loading:       true,
-		spinner:       sp,
-		filterInput:   fi,
-		promptInput:   pi,
-		paletteInput:  pal,
-		viewport:      vp,
-		agentViewport: avp,
-		rightLayout:   layoutSplit,
-		chats:         make(map[string][]model.AgentMessage),
+		registry:       reg,
+		agentBackend:   backend,
+		agentCfg:       agentCfg,
+		guard:          guard,
+		cluster:        reg.ContextInfo(),
+		namespace:      namespace,
+		loading:        true,
+		spinner:        sp,
+		filterInput:    fi,
+		logFilterInput: lfi,
+		promptInput:    pi,
+		paletteInput:   pal,
+		viewport:       vp,
+		agentViewport:  avp,
+		rightLayout:    layoutEvidenceFull,
+		chats:          make(map[string][]model.AgentMessage),
 	}
 }
 
+// SetWatchInterval configures automatic background refresh in the TUI (0 disables auto-refresh).
+func (m *Model) SetWatchInterval(d time.Duration) {
+	m.watchInterval = d
+	m.watchPaused = false
+}
+
+func watchTickCmd(seq int, d time.Duration) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg {
+		return watchTickMsg{seq: seq}
+	})
+}
+
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(
+	cmds := []tea.Cmd{
 		m.spinner.Tick,
 		m.fetchSnapshotCmd(m.snapshotSeq),
 		m.fetchNamespacesCmd(),
-	)
+	}
+	if m.watchInterval > 0 {
+		cmds = append(cmds, watchTickCmd(m.watchSeq, m.watchInterval))
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m Model) fetchSnapshotCmd(seq int) tea.Cmd {
@@ -287,7 +324,7 @@ func (m Model) fetchLogsCmd(inc model.Incident, previous bool, seq int) tea.Cmd 
 	}
 }
 
-func (m Model) startAgentStreamCmd(inc model.Incident, history []model.AgentMessage, prompt string) tea.Cmd {
+func (m Model) startAgentStreamCmd(parentCtx context.Context, reqID int, inc model.Incident, history []model.AgentMessage, prompt string) tea.Cmd {
 	backend := m.agentBackend
 	cluster := m.cluster
 	mode := m.guard.Mode()
@@ -295,7 +332,7 @@ func (m Model) startAgentStreamCmd(inc model.Incident, history []model.AgentMess
 	ch := make(chan agentStreamEvent, 64)
 	go func() {
 		defer close(ch)
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		ctx, cancel := context.WithTimeout(parentCtx, 90*time.Second)
 		defer cancel()
 
 		req := agent.Request{
@@ -306,6 +343,15 @@ func (m Model) startAgentStreamCmd(inc model.Incident, history []model.AgentMess
 			PrivilegeMode: mode,
 		}
 
+		send := func(ev agentStreamEvent) bool {
+			select {
+			case ch <- ev:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+
 		var (
 			resp agent.Response
 			err  error
@@ -313,29 +359,32 @@ func (m Model) startAgentStreamCmd(inc model.Incident, history []model.AgentMess
 		if sb, ok := backend.(agent.StreamingBackend); ok {
 			resp, err = sb.AskStream(ctx, req, func(chunk string) {
 				if chunk != "" {
-					ch <- agentStreamEvent{chunk: chunk}
+					send(agentStreamEvent{chunk: chunk})
 				}
 			})
 		} else {
 			resp, err = backend.Ask(ctx, req)
 		}
-		if err != nil {
-			ch <- agentStreamEvent{err: err}
+		if ctx.Err() != nil {
 			return
 		}
-		ch <- agentStreamEvent{resp: &resp}
+		if err != nil {
+			send(agentStreamEvent{err: err})
+			return
+		}
+		send(agentStreamEvent{resp: &resp})
 	}()
 
-	return waitForAgentStreamCmd(inc.ID, ch)
+	return waitForAgentStreamCmd(reqID, inc.ID, ch)
 }
 
-func waitForAgentStreamCmd(incidentID string, ch <-chan agentStreamEvent) tea.Cmd {
+func waitForAgentStreamCmd(reqID int, incidentID string, ch <-chan agentStreamEvent) tea.Cmd {
 	return func() tea.Msg {
 		ev, ok := <-ch
 		if !ok {
-			return agentReplyMsg{incidentID: incidentID}
+			return agentReplyMsg{reqID: reqID, incidentID: incidentID}
 		}
-		return agentStreamMsg{incidentID: incidentID, ev: ev, ch: ch}
+		return agentStreamMsg{reqID: reqID, incidentID: incidentID, ev: ev, ch: ch}
 	}
 }
 
@@ -405,6 +454,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.toastErr = false
 		}
 		return m, nil
+
+	case watchTickMsg:
+		if msg.seq != m.watchSeq || m.watchInterval <= 0 {
+			return m, nil
+		}
+		nextTick := watchTickCmd(m.watchSeq, m.watchInterval)
+		if m.watchPaused || m.loading || m.filtering || m.logFiltering || m.hasActiveModal() || (m.focus == focusAgent && m.promptInput.Focused()) {
+			return m, nextTick
+		}
+		m.snapshotSeq++
+		return m, tea.Batch(nextTick, m.fetchSnapshotCmd(m.snapshotSeq))
 
 	case exportDoneMsg:
 		if msg.err != nil {
@@ -478,9 +538,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case agentStreamMsg:
+		if msg.reqID != 0 && msg.reqID != m.agentReqID {
+			return m, nil
+		}
 		if msg.ev.err != nil {
 			if m.agentPendingID == msg.incidentID {
 				m.agentPendingID = ""
+				m.agentCancel = nil
 				m.agentStreamChunks = nil
 				m.agentStreamLen = 0
 			}
@@ -496,6 +560,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.ev.resp != nil {
 			if m.agentPendingID == msg.incidentID {
 				m.agentPendingID = ""
+				m.agentCancel = nil
 				m.agentStreamChunks = nil
 				m.agentStreamLen = 0
 			}
@@ -525,13 +590,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncAgentViewport()
 			m.agentViewport.GotoBottom()
 		}
-		return m, waitForAgentStreamCmd(msg.incidentID, msg.ch)
+		return m, waitForAgentStreamCmd(msg.reqID, msg.incidentID, msg.ch)
 
 	case agentReplyMsg:
+		if msg.reqID != 0 && msg.reqID != m.agentReqID {
+			return m, nil
+		}
 		if m.agentPendingID == msg.incidentID {
 			m.agentPendingID = ""
+			m.agentCancel = nil
 			m.agentStreamChunks = nil
 			m.agentStreamLen = 0
+		}
+		if msg.err == nil && msg.resp.Text == "" && len(msg.resp.Actions) == 0 {
+			m.syncAgentViewport()
+			return m, nil
 		}
 		if msg.err != nil {
 			m.chats[msg.incidentID] = append(m.chats[msg.incidentID], model.AgentMessage{
@@ -576,6 +649,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
+
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 
@@ -596,6 +672,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.filterInput, cmd = m.filterInput.Update(msg)
 			return m, cmd
 		}
+		if m.logFiltering && m.logFilterInput.Focused() {
+			var cmd tea.Cmd
+			m.logFilterInput, cmd = m.logFilterInput.Update(msg)
+			m.syncEvidenceViewport()
+			return m, cmd
+		}
 	}
 
 	return m, nil
@@ -605,7 +687,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
 	if key == "ctrl+c" {
+		if m.agentCancel != nil {
+			m.agentCancel()
+		}
 		return m, tea.Quit
+	}
+
+	if key == "ctrl+x" && m.agentPendingID != "" {
+		return m.cancelAgentRequest()
 	}
 
 	// Global privilege elevation toggle
@@ -689,7 +778,19 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// 7. Embedded Agent Prompt input focus
 	if m.focus == focusAgent && m.promptInput.Focused() {
 		switch key {
-		case "esc", "tab":
+		case "esc":
+			// Dismiss AI drawer cleanly back to full-height Evidence.
+			m.promptInput.Blur()
+			m.rightLayout = layoutEvidenceFull
+			if m.preAIFocus == focusDetail {
+				m.focus = focusDetail
+			} else {
+				m.focus = focusInbox
+			}
+			m.resizeViewports()
+			m.syncAllViewports()
+			return m, nil
+		case "tab":
 			m.promptInput.Blur()
 			m.focus = focusInbox
 			return m, nil
@@ -726,7 +827,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.agentPendingID != "" {
-				return m, m.setToast("Agent is still responding — wait for reply to finish", false, 3*time.Second)
+				return m, m.setToast("Agent is still responding — press Ctrl+X to cancel", false, 3*time.Second)
 			}
 			m.promptInput.SetValue("")
 			return m.submitAgentPrompt(prompt)
@@ -737,7 +838,31 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// 7. Inbox filter typing mode
+	// 8. In-log search typing mode
+	if m.logFiltering {
+		switch key {
+		case "esc":
+			m.logFiltering = false
+			m.logFilterInput.Blur()
+			m.logFilterInput.SetValue("")
+			m.viewport.GotoTop()
+			m.syncEvidenceViewport()
+			return m, nil
+		case "enter":
+			m.logFiltering = false
+			m.logFilterInput.Blur()
+			m.syncEvidenceViewport()
+			return m, nil
+		default:
+			var cmd tea.Cmd
+			m.logFilterInput, cmd = m.logFilterInput.Update(msg)
+			m.viewport.GotoTop()
+			m.syncEvidenceViewport()
+			return m, cmd
+		}
+	}
+
+	// 9. Inbox filter typing mode
 	if m.filtering {
 		switch key {
 		case "esc":
@@ -764,9 +889,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// 8. Global navigation & triage shortcuts
+	// 10. Global navigation & triage shortcuts
 	switch key {
 	case "q":
+		if m.agentCancel != nil {
+			m.agentCancel()
+		}
 		return m, tea.Quit
 	case " ", ":":
 		m.openPalette()
@@ -775,31 +903,26 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.showHelp = true
 		return m, nil
 	case "/":
+		if m.focus == focusDetail && m.activeTab == tabLogs {
+			m.logFiltering = true
+			m.logFilterInput.Focus()
+			m.syncEvidenceViewport()
+			return m, textinput.Blink
+		}
 		m.filtering = true
 		m.focus = focusInbox
 		m.filterInput.Focus()
 		return m, textinput.Blink
 	case "a":
 		if _, ok := m.currentIncident(); ok {
-			m.focus = focusAgent
-			if m.rightLayout == layoutEvidenceFull {
-				if m.height >= 32 {
-					m.rightLayout = layoutSplit
-				} else {
-					m.rightLayout = layoutAgentFull
-				}
-				m.resizeViewports()
-				m.syncAllViewports()
-			}
-			m.promptInput.Focus()
-			return m, textinput.Blink
+			return m.openAIDrawer()
 		}
 		return m, nil
 	case "A":
 		m.openAgentPicker()
 		return m, nil
 	case "z":
-		// Zoom the active right-hand panel vertically to full height (or restore split).
+		// Toggle split vs full-height for the active right-hand panel.
 		if m.focus == focusAgent {
 			if m.rightLayout == layoutAgentFull {
 				m.rightLayout = layoutSplit
@@ -819,7 +942,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "Z":
 		// Direct toggle for full-height AI box from anywhere.
 		if m.rightLayout == layoutAgentFull {
-			m.rightLayout = layoutSplit
+			m.rightLayout = layoutEvidenceFull
 		} else {
 			m.rightLayout = layoutAgentFull
 		}
@@ -845,6 +968,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		m.snapshotSeq++
 		return m, tea.Batch(m.spinner.Tick, m.fetchSnapshotCmd(m.snapshotSeq))
+	case "R":
+		return m.toggleWatch()
 	case "n":
 		m.openNamespacePicker()
 		return m, nil
@@ -881,16 +1006,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.focus = focusDetail
 		case focusDetail:
-			m.focus = focusAgent
+			// When AI drawer is hidden (2-pane default), Tab stays cleanly between Signals <-> Evidence.
 			if m.rightLayout == layoutEvidenceFull {
-				if m.height >= 32 {
-					m.rightLayout = layoutSplit
-				} else {
-					m.rightLayout = layoutAgentFull
-				}
-				m.resizeViewports()
-				m.syncAllViewports()
+				m.focus = focusInbox
+				return m, nil
 			}
+			m.focus = focusAgent
 			m.promptInput.Focus()
 			return m, textinput.Blink
 		default:
@@ -900,16 +1021,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "shift+tab":
 		switch m.focus {
 		case focusInbox:
-			m.focus = focusAgent
+			// When AI drawer is hidden (2-pane default), Shift+Tab stays cleanly between Signals <-> Evidence.
 			if m.rightLayout == layoutEvidenceFull {
-				if m.height >= 32 {
-					m.rightLayout = layoutSplit
-				} else {
-					m.rightLayout = layoutAgentFull
-				}
-				m.resizeViewports()
-				m.syncAllViewports()
+				m.focus = focusDetail
+				return m, nil
 			}
+			m.focus = focusAgent
 			m.promptInput.Focus()
 			return m, textinput.Blink
 		case focusDetail:
@@ -934,6 +1051,18 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "h", "left":
 		if m.focus == focusDetail {
 			if key == "esc" {
+				if m.activeTab == tabLogs && m.logFilterInput.Value() != "" {
+					m.logFilterInput.SetValue("")
+					m.viewport.GotoTop()
+					m.syncEvidenceViewport()
+					return m, nil
+				}
+				if m.rightLayout != layoutEvidenceFull {
+					m.rightLayout = layoutEvidenceFull
+					m.resizeViewports()
+					m.syncAllViewports()
+					return m, nil
+				}
 				m.focus = focusInbox
 			} else if m.activeTab > 0 {
 				m.activeTab--
@@ -942,12 +1071,18 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.focus = focusInbox
 			}
-		} else if key == "esc" && m.focus == focusInbox && m.filterInput.Value() != "" {
-			m.filterInput.SetValue("")
-			m.applyFilter("")
-			m.resizeViewports()
-			m.syncAllViewports()
-			m.resetViewportPositions()
+		} else if key == "esc" && m.focus == focusInbox {
+			if m.filterInput.Value() != "" {
+				m.filterInput.SetValue("")
+				m.applyFilter("")
+				m.resizeViewports()
+				m.syncAllViewports()
+				m.resetViewportPositions()
+			} else if m.rightLayout != layoutEvidenceFull {
+				m.rightLayout = layoutEvidenceFull
+				m.resizeViewports()
+				m.syncAllViewports()
+			}
 		}
 		return m, nil
 	case "p":
@@ -960,6 +1095,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.spinner.Tick, m.fetchLogsCmd(inc, wantPrev, m.logsSeq))
 		}
 		return m, nil
+	case "c":
+		return m.cycleIncidentContainer()
 	case "f":
 		m.errorsOnly = !m.errorsOnly
 		m.activeTab = tabLogs
@@ -980,10 +1117,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		if m.focus == focusInbox {
 			if m.selected < len(m.filtered)-1 {
-				m.selected++
-				m.resizeViewports()
-				m.syncAllViewports()
-				m.resetViewportPositions()
+				m.selectIncidentIndex(m.selected + 1)
 			}
 		} else {
 			m.viewport.ScrollDown(1)
@@ -992,10 +1126,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "up", "k":
 		if m.focus == focusInbox {
 			if m.selected > 0 {
-				m.selected--
-				m.resizeViewports()
-				m.syncAllViewports()
-				m.resetViewportPositions()
+				m.selectIncidentIndex(m.selected - 1)
 			}
 		} else {
 			m.viewport.ScrollUp(1)
@@ -1015,6 +1146,208 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	return m, nil
+}
+
+func (m *Model) hasActiveModal() bool {
+	return m.showElevateModal || m.showPalette || m.showAgentPicker || m.showActionModal || m.showHelp || m.showNSPicker
+}
+
+func (m *Model) selectIncidentIndex(idx int) {
+	if idx < 0 || idx >= len(m.filtered) {
+		return
+	}
+	m.selected = idx
+	m.logFiltering = false
+	m.logFilterInput.Blur()
+	m.logFilterInput.SetValue("")
+	m.resizeViewports()
+	m.syncAllViewports()
+	m.resetViewportPositions()
+}
+
+func (m Model) openAIDrawer() (tea.Model, tea.Cmd) {
+	if m.focus != focusAgent {
+		m.preAIFocus = m.focus
+	}
+	m.focus = focusAgent
+	if m.rightLayout == layoutEvidenceFull {
+		if m.height >= 32 {
+			m.rightLayout = layoutSplit
+		} else {
+			m.rightLayout = layoutAgentFull
+		}
+		m.resizeViewports()
+		m.syncAllViewports()
+	}
+	m.promptInput.Focus()
+	return m, textinput.Blink
+}
+
+func (m Model) cancelAgentRequest() (tea.Model, tea.Cmd) {
+	if m.agentPendingID == "" {
+		return m, nil
+	}
+	pendingID := m.agentPendingID
+	if m.agentCancel != nil {
+		m.agentCancel()
+		m.agentCancel = nil
+	}
+	m.agentReqID++
+	m.agentPendingID = ""
+	m.agentStreamChunks = nil
+	m.agentStreamLen = 0
+	m.chats[pendingID] = append(m.chats[pendingID], model.AgentMessage{
+		Role:      "system",
+		Content:   "Request canceled.",
+		Timestamp: time.Now(),
+	})
+	m.syncAgentViewport()
+	m.agentViewport.GotoBottom()
+	return m, m.setToast("Canceled in-flight AI request", false, 3*time.Second)
+}
+
+func (m Model) toggleWatch() (tea.Model, tea.Cmd) {
+	if m.watchInterval <= 0 {
+		m.watchInterval = 10 * time.Second
+		m.watchPaused = false
+		m.watchSeq++
+		return m, tea.Batch(
+			watchTickCmd(m.watchSeq, m.watchInterval),
+			m.setToast(fmt.Sprintf("Auto-refresh enabled (%s)", m.watchInterval), false, 3*time.Second),
+		)
+	}
+	m.watchPaused = !m.watchPaused
+	if m.watchPaused {
+		return m, m.setToast("Auto-refresh paused (press R to resume)", false, 3*time.Second)
+	}
+	return m, m.setToast(fmt.Sprintf("Auto-refresh resumed (%s)", m.watchInterval), false, 3*time.Second)
+}
+
+func (m Model) cycleIncidentContainer() (tea.Model, tea.Cmd) {
+	inc, ok := m.currentIncident()
+	if !ok || inc.PodName == "" {
+		return m, nil
+	}
+	if len(inc.Containers) <= 1 {
+		return m, m.setToast("Only one container in this pod", false, 2*time.Second)
+	}
+	curIdx := 0
+	for i, c := range inc.Containers {
+		if c.Name == inc.ContainerName {
+			curIdx = i
+			break
+		}
+	}
+	nextIdx := (curIdx + 1) % len(inc.Containers)
+	nextCtr := inc.Containers[nextIdx]
+
+	origIdx := m.filtered[m.selected]
+	m.incidents[origIdx].ContainerName = nextCtr.Name
+	updatedInc := m.incidents[origIdx]
+
+	m.activeTab = tabLogs
+	m.logsLoading = true
+	m.logsSeq++
+	m.viewport.GotoTop()
+	m.syncEvidenceViewport()
+	wantPrev := nextCtr.Restarts > 0
+	return m, tea.Batch(
+		m.spinner.Tick,
+		m.fetchLogsCmd(updatedInc, wantPrev, m.logsSeq),
+		m.setToast(fmt.Sprintf("Switched logs to container %s (%d/%d)", nextCtr.Name, nextIdx+1, len(inc.Containers)), false, 3*time.Second),
+	)
+}
+
+func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if m.width == 0 || m.height == 0 {
+		return m, nil
+	}
+
+	// Wheel scrolling inside modals.
+	if m.hasActiveModal() {
+		switch msg.Button {
+		case tea.MouseButtonWheelUp:
+			switch {
+			case m.showNSPicker && m.nsCursor > 0:
+				m.nsCursor--
+			case m.showActionModal && !m.actionConfirming && !m.actionRunning && m.actionCursor > 0:
+				m.actionCursor--
+			case m.showAgentPicker && m.agentCursor > 0:
+				m.agentCursor--
+			case m.showPalette && m.paletteCur > 0:
+				m.paletteCur--
+			}
+		case tea.MouseButtonWheelDown:
+			switch {
+			case m.showNSPicker && m.nsCursor < len(m.namespaces)-1:
+				m.nsCursor++
+			case m.showActionModal && !m.actionConfirming && !m.actionRunning:
+				if inc, ok := m.currentIncident(); ok && m.actionCursor < len(inc.ProposedActions)-1 {
+					m.actionCursor++
+				}
+			case m.showAgentPicker && m.agentCursor < len(m.agentOptions)-1:
+				m.agentCursor++
+			case m.showPalette && m.paletteCur < len(m.paletteFilt)-1:
+				m.paletteCur++
+			}
+		}
+		return m, nil
+	}
+
+	leftW, _, gutterX := m.paneWidths()
+	evidenceH, agentH, gutterY := m.rightHeights()
+	topOffset := 1
+	if m.isRoomy() {
+		topOffset = 2 // header + gap
+	}
+	inRight := msg.X >= leftW+gutterX
+	inAgent := inRight && agentH > 0 && (evidenceH == 0 || msg.Y >= topOffset+evidenceH+gutterY)
+
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		if !inRight {
+			if m.selected > 0 {
+				m.selectIncidentIndex(m.selected - 1)
+			}
+		} else if inAgent {
+			m.agentViewport.ScrollUp(3)
+		} else {
+			m.viewport.ScrollUp(3)
+		}
+		return m, nil
+	case tea.MouseButtonWheelDown:
+		if !inRight {
+			if m.selected < len(m.filtered)-1 {
+				m.selectIncidentIndex(m.selected + 1)
+			}
+		} else if inAgent {
+			m.agentViewport.ScrollDown(3)
+		} else {
+			m.viewport.ScrollDown(3)
+		}
+		return m, nil
+	case tea.MouseButtonLeft:
+		if msg.Action != tea.MouseActionPress {
+			return m, nil
+		}
+		if !inRight {
+			m.promptInput.Blur()
+			m.focus = focusInbox
+			return m, nil
+		}
+		if inAgent {
+			if _, ok := m.currentIncident(); ok {
+				m.focus = focusAgent
+				m.promptInput.Focus()
+				return m, textinput.Blink
+			}
+			return m, nil
+		}
+		m.promptInput.Blur()
+		m.focus = focusDetail
+		return m, nil
+	}
 	return m, nil
 }
 
@@ -1117,12 +1450,15 @@ func (m Model) submitAgentPrompt(prompt string) (tea.Model, tea.Cmd) {
 		Timestamp: time.Now(),
 	})
 	m.agentPendingID = inc.ID
+	m.agentReqID++
+	reqCtx, cancel := context.WithCancel(context.Background())
+	m.agentCancel = cancel
 	m.agentStartedAt = time.Now()
 	m.agentStreamChunks = nil
 	m.agentStreamLen = 0
 	m.syncAgentViewport()
 	m.agentViewport.GotoBottom()
-	return m, tea.Batch(m.spinner.Tick, m.startAgentStreamCmd(inc, history, prompt))
+	return m, tea.Batch(m.spinner.Tick, m.startAgentStreamCmd(reqCtx, m.agentReqID, inc, history, prompt))
 }
 
 func (m Model) handleActionModalKey(key string) (tea.Model, tea.Cmd) {
@@ -1349,7 +1685,7 @@ func (m *Model) syncEvidenceViewport() {
 	case tabDiff:
 		content = renderWhatChangedTab(inc, innerW)
 	case tabLogs:
-		content = renderLogsAndErrorsTab(inc, m.errorsOnly, m.wrapLogs, m.logsLoading, innerW)
+		content = renderLogsAndErrorsTab(inc, m.errorsOnly, m.wrapLogs, m.logsLoading, m.logFilterInput.Value(), m.logFiltering, m.logFilterInput.View(), innerW)
 	case tabTraces:
 		content = renderTracesTab(inc, innerW)
 	case tabAlerts:
@@ -1474,6 +1810,13 @@ func (m Model) renderHeader() string {
 		status = styleCritical.Render(fmt.Sprintf("%d signals", len(m.incidents)))
 		if !m.lastRefresh.IsZero() && availW >= 100 {
 			status += styleMuted.Render(" · " + m.lastRefresh.Local().Format("15:04:05"))
+		}
+	}
+	if m.watchInterval > 0 && availW >= 92 {
+		if m.watchPaused {
+			status += styleMuted.Render(" · ↻paused")
+		} else {
+			status += styleMuted.Render(" · ↻" + m.watchInterval.String())
 		}
 	}
 
@@ -1763,7 +2106,9 @@ func (m Model) renderTabBar(width int, tight bool) string {
 		rightBits = append(rightBits, styleMuted.Render(fmt.Sprintf("%3.0f%%", m.viewport.ScrollPercent()*100)))
 	}
 	if m.rightLayout == layoutEvidenceFull {
-		rightBits = append(rightBits, styleMuted.Render("[z] split"))
+		if hasInc && len(m.chats[inc.ID]) > 0 {
+			rightBits = append(rightBits, styleCyan.Render(fmt.Sprintf("[a] AI(%d)", len(m.chats[inc.ID]))))
+		}
 	} else if width >= 74 {
 		rightBits = append(rightBits, styleMuted.Render("[z] full"))
 	}
@@ -1932,20 +2277,31 @@ func (m Model) renderFooter() string {
 		} else {
 			raw = styleToast.Render(" " + truncate(m.toast, availW-2) + " ")
 		}
+	case m.logFiltering:
+		label := "LOG SEARCH: "
+		raw = styleAccent.Render(label) + styleFooter.Render(truncate("Type to filter log lines · Enter keep · Esc clear", maxInt(10, availW-len(label))))
 	case m.filtering:
 		label := "FILTER: "
 		raw = styleAccent.Render(label) + styleFooter.Render(truncate("Type to match · Enter apply · Esc clear", maxInt(10, availW-len(label))))
 	case m.focus == focusAgent && m.promptInput.Focused():
-		label := "AI PROMPT: "
-		raw = styleAccent.Render(label) + styleFooter.Render(truncate("Enter send · ↑/↓ scroll chat · Ctrl+A zoom · Ctrl+P switch AI · Esc/Tab signals", maxInt(10, availW-len(label))))
+		label := "AI DRAWER: "
+		hints := "Enter send · ↑/↓ scroll · Tab panes · Ctrl+P switch AI · Esc close"
+		if m.agentPendingID != "" {
+			hints = "Ctrl+X cancel · ↑/↓ scroll · Tab panes · Esc hide"
+		}
+		raw = styleAccent.Render(label) + styleFooter.Render(truncate(hints, maxInt(10, availW-len(label))))
 	case m.focus == focusDetail:
 		label := "EVIDENCE: "
 		hints := "j/k scroll · g/G top/end · h/l or 1-6 tabs · a ask AI · x actions · Space commands · Esc signals"
 		if m.activeTab == tabLogs {
 			if inc, ok := m.currentIncident(); ok && inc.PodName != "" && inc.ContainerName != "" {
-				hints = "j/k scroll · p prev/curr · f errors · w wrap · 1-6 tabs · a ask AI · Esc signals"
+				if len(inc.Containers) > 1 {
+					hints = "j/k scroll · p prev/curr · c ctr · / search · f errors · w wrap · a ask AI · Esc back"
+				} else {
+					hints = "j/k scroll · p prev/curr · / search · f errors · w wrap · a ask AI · Esc back"
+				}
 			} else {
-				hints = "j/k scroll · f errors · w wrap · 1-6 tabs · a ask AI · Esc signals"
+				hints = "j/k scroll · / search · f errors · w wrap · 1-6 tabs · a ask AI · Esc back"
 			}
 		}
 		raw = styleAccent.Render(label) + styleFooter.Render(truncate(hints, maxInt(10, availW-len(label))))

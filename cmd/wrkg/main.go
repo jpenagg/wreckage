@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -25,7 +26,17 @@ import (
 	"github.com/jpenagg/wreckage/internal/tui"
 )
 
-var version = "0.2.0-dev"
+var version = "dev"
+
+func resolvedVersion() string {
+	if version != "" && version != "dev" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
+}
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "serve" {
@@ -52,6 +63,7 @@ func main() {
 		askPrompt     string
 		listSources   bool
 		showVersion   bool
+		watchInterval time.Duration
 	)
 
 	flag.BoolVar(&demo, "demo", false, "Run with multi-source offline demo scenarios (K8s, Prometheus, Loki, Tempo, Sentry plugin)")
@@ -74,10 +86,11 @@ func main() {
 	flag.StringVar(&askPrompt, "ask", "", "Ask the configured AI agent a one-shot question against the top/matching incident and exit")
 	flag.BoolVar(&listSources, "list-sources", false, "List configured sources and active agent backend, then exit")
 	flag.BoolVar(&showVersion, "version", false, "Print version and exit")
+	flag.DurationVar(&watchInterval, "watch", 10*time.Second, "TUI auto-refresh interval for live clusters (0 disables auto-refresh)")
 	flag.Parse()
 
 	if showVersion {
-		fmt.Printf("wrkg (wreckage) %s\n", version)
+		fmt.Printf("wrkg (wreckage) %s\n", resolvedVersion())
 		return
 	}
 
@@ -214,7 +227,10 @@ func main() {
 	}
 
 	app := tui.New(reg, agentBackend, cfg.Agent, guard, namespace)
-	prog := tea.NewProgram(app, tea.WithAltScreen())
+	if !demo && watchInterval > 0 {
+		app.SetWatchInterval(watchInterval)
+	}
+	prog := tea.NewProgram(app, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	if _, err := prog.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
 		os.Exit(1)
@@ -281,7 +297,7 @@ func runServe(args []string) {
 		PollInterval: pollInterval,
 		Retention:    retention,
 		Token:        token,
-		Version:      version,
+		Version:      resolvedVersion(),
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -292,7 +308,7 @@ func runServe(args []string) {
 		authState = "bearer token required"
 	}
 	fmt.Printf("wreckage server %s listening on %s (poll=%s, retention=%s, auth=%s)\n",
-		version, listenAddr, pollInterval, retention, authState)
+		resolvedVersion(), listenAddr, pollInterval, retention, authState)
 
 	if err := srv.Run(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "Server error: %v\n", err)

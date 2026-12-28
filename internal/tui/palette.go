@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -24,16 +23,19 @@ func (m *Model) openPalette() {
 	}
 
 	items := []paletteCommand{
-		{ID: "ai-focus", Category: "AI", Title: "Focus per-signal AI prompt", Hint: "a"},
+		{ID: "ai-focus", Category: "AI", Title: "Open / focus per-signal AI drawer", Hint: "a"},
 		{ID: "ai-connect", Category: "AI", Title: "Connect or switch AI backend", Hint: "A"},
-		{ID: "zoom-evidence", Category: "Layout", Title: "Full-height Evidence / Signal box", Hint: "z"},
+		{ID: "ai-cancel", Category: "AI", Title: "Cancel in-flight AI request", Hint: "Ctrl+X"},
+		{ID: "zoom-evidence", Category: "Layout", Title: "Hide AI drawer (full-height Evidence)", Hint: "Esc"},
+		{ID: "zoom-split", Category: "Layout", Title: "Split view (Evidence + AI)", Hint: "z"},
 		{ID: "zoom-ai", Category: "Layout", Title: "Full-height AI box", Hint: "Z"},
-		{ID: "zoom-split", Category: "Layout", Title: "Split view (Evidence + AI)", Hint: "Ctrl+A"},
 		{ID: "actions", Category: "Actions", Title: "Inspect, copy, or run proposed fixes", Hint: "x"},
 		{ID: "elevate", Category: "Safety", Title: elevateTitle, Hint: "Ctrl+E"},
 		{ID: "ns", Category: "Cluster", Title: "Switch namespace", Hint: "n"},
-		{ID: "refresh", Category: "Cluster", Title: "Refresh all signal sources", Hint: "r"},
+		{ID: "refresh", Category: "Cluster", Title: "Refresh all signal sources now", Hint: "r"},
+		{ID: "watch", Category: "Cluster", Title: "Toggle auto-refresh watch mode", Hint: "R"},
 		{ID: "logs-prev", Category: "Logs", Title: "Toggle previous / current container logs", Hint: "p"},
+		{ID: "logs-ctr", Category: "Logs", Title: "Switch container on Logs tab", Hint: "c"},
 		{ID: "logs-err", Category: "Logs", Title: "Toggle errors & warnings log filter", Hint: "f"},
 		{ID: "logs-wrap", Category: "Logs", Title: "Toggle log line wrap", Hint: "w"},
 		{ID: "export", Category: "Export", Title: "Save & copy redacted Markdown report", Hint: "e"},
@@ -101,22 +103,17 @@ func (m Model) runPaletteCommand(item paletteCommand) (tea.Model, tea.Cmd) {
 	switch item.ID {
 	case "ai-focus":
 		if _, ok := m.currentIncident(); ok {
-			m.focus = focusAgent
-			if m.rightLayout == layoutEvidenceFull {
-				if m.height >= 32 {
-					m.rightLayout = layoutSplit
-				} else {
-					m.rightLayout = layoutAgentFull
-				}
-				m.resizeViewports()
-				m.syncAllViewports()
-			}
-			m.promptInput.Focus()
-			return m, textinput.Blink
+			return m.openAIDrawer()
 		}
 	case "ai-connect":
 		m.openAgentPicker()
+	case "ai-cancel":
+		return m.cancelAgentRequest()
 	case "zoom-evidence":
+		m.promptInput.Blur()
+		if m.focus == focusAgent {
+			m.focus = focusDetail
+		}
 		m.rightLayout = layoutEvidenceFull
 		m.resizeViewports()
 		m.syncAllViewports()
@@ -151,6 +148,8 @@ func (m Model) runPaletteCommand(item paletteCommand) (tea.Model, tea.Cmd) {
 		m.loading = true
 		m.snapshotSeq++
 		return m, tea.Batch(m.spinner.Tick, m.fetchSnapshotCmd(m.snapshotSeq))
+	case "watch":
+		return m.toggleWatch()
 	case "logs-prev":
 		if inc, ok := m.currentIncident(); ok && inc.ContainerName != "" && inc.PodName != "" {
 			wantPrev := inc.Logs.Source != "previous"
@@ -160,6 +159,8 @@ func (m Model) runPaletteCommand(item paletteCommand) (tea.Model, tea.Cmd) {
 			m.syncEvidenceViewport()
 			return m, tea.Batch(m.spinner.Tick, m.fetchLogsCmd(inc, wantPrev, m.logsSeq))
 		}
+	case "logs-ctr":
+		return m.cycleIncidentContainer()
 	case "logs-err":
 		m.errorsOnly = !m.errorsOnly
 		m.activeTab = tabLogs

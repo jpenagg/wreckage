@@ -162,3 +162,64 @@ EOF
 		t.Fatalf("expected plugin incident for checkout-web, got %+v", snap.Incidents)
 	}
 }
+
+func TestPrometheusAndLokiEnrichAttachMetricsAndErrorClusters(t *testing.T) {
+	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/query_range" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"status": "success",
+			"data": {
+				"result": [{
+					"values": [[1700000000, "100"], [1700000060, "150"], [1700000120, "240"]]
+				}]
+			}
+		}`))
+	}))
+	defer promSrv.Close()
+
+	lokiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/loki/api/v1/query_range" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"status": "success",
+			"data": {
+				"result": [{
+					"stream": {"namespace": "prod", "app": "checkout-api"},
+					"values": [
+						["1700000000000000000", "ERROR connection refused to redis:6379"],
+						["1700000001000000000", "ERROR connection refused to redis:6379"]
+					]
+				}]
+			}
+		}`))
+	}))
+	defer lokiSrv.Close()
+
+	inc := model.Incident{
+		ID:        "prod/checkout-api-1",
+		Namespace: "prod",
+		Service:   "checkout-api",
+		PodName:   "checkout-api-1",
+	}
+
+	prom := NewPrometheusSource(config.SourceConfig{Name: "prom", Type: "prometheus", URL: promSrv.URL})
+	if err := prom.Enrich(context.Background(), &inc); err != nil {
+		t.Fatalf("Prometheus Enrich failed: %v", err)
+	}
+	if len(inc.Metrics) == 0 || len(inc.Metrics[0].Sparkline) != 3 {
+		t.Fatalf("expected Prometheus sparkline metrics attached, got %+v", inc.Metrics)
+	}
+
+	loki := NewLokiSource(config.SourceConfig{Name: "loki", Type: "loki", URL: lokiSrv.URL})
+	if err := loki.Enrich(context.Background(), &inc); err != nil {
+		t.Fatalf("Loki Enrich failed: %v", err)
+	}
+	if len(inc.ErrorClusters) != 1 || inc.ErrorClusters[0].Count != 2 {
+		t.Fatalf("expected 1 grouped Loki error cluster with count=2, got %+v", inc.ErrorClusters)
+	}
+}

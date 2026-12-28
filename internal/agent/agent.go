@@ -109,6 +109,9 @@ func BuildSystemPrompt(req Request, extra string) string {
 	b.WriteString("Give concise, direct, actionable root-cause analysis tailored for a terminal pane (avoid fluff).\n")
 	b.WriteString("Answer directly from the attached incident context; do not inspect local repository files or run shell tools.\n")
 	b.WriteString("Current privilege mode: " + string(req.PrivilegeMode) + ".\n")
+	if kp := req.Cluster.KubectlPrefix(); kp != "kubectl" {
+		b.WriteString("Always prefix kubectl commands with `" + kp + "` so actions stay pinned to the active cluster.\n")
+	}
 	b.WriteString("Never claim to have executed commands yourself. When suggesting an executable remediation or diagnostic command, put the exact single-line shell command inside a fenced ```bash code block so wreckage can offer it as a confirmation-gated action.\n")
 	if strings.TrimSpace(extra) != "" {
 		b.WriteString("\nAdditional instructions:\n" + strings.TrimSpace(extra) + "\n")
@@ -135,8 +138,7 @@ func ExtractProposedActions(text, backendName string) []model.ProposedAction {
 	seen := make(map[string]struct{})
 	var actions []model.ProposedAction
 	for _, m := range matches {
-		for _, rawLine := range strings.Split(m[1], "\n") {
-			line := strings.TrimSpace(rawLine)
+		for _, line := range joinShellContinuations(strings.Split(m[1], "\n")) {
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
@@ -155,6 +157,42 @@ func ExtractProposedActions(text, backendName string) []model.ProposedAction {
 		}
 	}
 	return actions
+}
+
+// joinShellContinuations folds backslash-continued multi-line commands inside a fenced block into single commands.
+func joinShellContinuations(rawLines []string) []string {
+	var out []string
+	var cur strings.Builder
+	for _, raw := range rawLines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || (cur.Len() == 0 && strings.HasPrefix(trimmed, "#")) {
+			if cur.Len() > 0 {
+				out = append(out, strings.TrimSpace(cur.String()))
+				cur.Reset()
+			}
+			continue
+		}
+		if strings.HasSuffix(trimmed, `\`) {
+			part := strings.TrimSpace(strings.TrimSuffix(trimmed, `\`))
+			if part != "" {
+				if cur.Len() > 0 {
+					cur.WriteByte(' ')
+				}
+				cur.WriteString(part)
+			}
+			continue
+		}
+		if cur.Len() > 0 {
+			cur.WriteByte(' ')
+		}
+		cur.WriteString(trimmed)
+		out = append(out, strings.TrimSpace(cur.String()))
+		cur.Reset()
+	}
+	if cur.Len() > 0 {
+		out = append(out, strings.TrimSpace(cur.String()))
+	}
+	return out
 }
 
 func firstNonEmpty(vals ...string) string {

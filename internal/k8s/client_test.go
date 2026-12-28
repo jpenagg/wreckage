@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,6 +177,9 @@ func TestLiveProviderCorrelatesDeploymentRevisionDiff(t *testing.T) {
 	}
 	if inc.NodeInfo == nil || !inc.NodeInfo.Ready || inc.NodeInfo.Zone != "us-east-1a" {
 		t.Errorf("unexpected node info: %+v", inc.NodeInfo)
+	}
+	if len(inc.ProposedActions) == 0 || !strings.Contains(inc.ProposedActions[0].Command, "--context test-ctx") {
+		t.Errorf("expected proposed kubectl command pinned to --context test-ctx, got %+v", inc.ProposedActions)
 	}
 }
 

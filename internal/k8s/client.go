@@ -52,7 +52,9 @@ func NewLiveProvider(opts ClientOptions) (*LiveProvider, error) {
 
 	kubeConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides)
 	restCfg, err := kubeConfig.ClientConfig()
-	info := model.ClusterInfo{}
+	info := model.ClusterInfo{
+		Kubeconfig: opts.Kubeconfig,
+	}
 
 	if err != nil {
 		if opts.Kubeconfig != "" {
@@ -425,11 +427,12 @@ func (p *LiveProvider) buildIncident(
 		serviceName = pod.Name
 	}
 
+	kubectl := p.info.KubectlPrefix()
 	var proposed []model.ProposedAction
 	if workloadKind == "Deployment" && diff != nil && len(diff.Changes) > 0 {
 		proposed = append(proposed, model.ProposedAction{
 			Title:   fmt.Sprintf("Rollback Deployment/%s to previous revision", workloadName),
-			Command: fmt.Sprintf("kubectl rollout undo deployment/%s -n %s", workloadName, pod.Namespace),
+			Command: fmt.Sprintf("%s rollout undo deployment/%s -n %s", kubectl, workloadName, pod.Namespace),
 			Risk:    "medium",
 			Reason:  "Reverts changes introduced in " + diff.CurrentRevision,
 			Source:  "diagnosis",
@@ -438,7 +441,7 @@ func (p *LiveProvider) buildIncident(
 	if badge == model.BadgeOOMKilled || badge == model.BadgeCrashLoop || badge == model.BadgeProbeKill {
 		proposed = append(proposed, model.ProposedAction{
 			Title:   fmt.Sprintf("Describe pod %s", pod.Name),
-			Command: fmt.Sprintf("kubectl describe pod %s -n %s", pod.Name, pod.Namespace),
+			Command: fmt.Sprintf("%s describe pod %s -n %s", kubectl, pod.Name, pod.Namespace),
 			Risk:    "low",
 			Reason:  "Inspect full raw Kubernetes pod spec and events",
 			Source:  "diagnosis",
@@ -611,6 +614,7 @@ func resolveRevisionDiff(
 			formatRevLabel(prevRev), formatRevLabel(currRev),
 			prevRS.Name, currRS.Name,
 		)
+		analyze.DiffTemplateAnnotations(diff, prevRS.Spec.Template.Annotations, currRS.Spec.Template.Annotations)
 		return "Deployment", deployName, diff
 
 	case "StatefulSet", "DaemonSet":

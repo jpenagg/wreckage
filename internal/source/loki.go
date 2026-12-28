@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -152,6 +153,125 @@ func (l *LokiSource) Fetch(ctx context.Context, namespace string) (FetchResult, 
 	return FetchResult{Incidents: incidents}, nil
 }
 
-func (l *LokiSource) Enrich(_ context.Context, _ *model.Incident) error {
+func (l *LokiSource) Enrich(ctx context.Context, inc *model.Incident) error {
+	baseURL := strings.TrimRight(l.cfg.URL, "/")
+	if baseURL == "" || inc == nil {
+		return nil
+	}
+	svc := inc.CanonicalService()
+	if svc == "" && inc.PodName == "" {
+		return nil
+	}
+
+	var matchers []string
+	if inc.Namespace != "" {
+		matchers = append(matchers, fmt.Sprintf(`namespace=%q`, inc.Namespace))
+	}
+	if inc.PodName != "" {
+		matchers = append(matchers, fmt.Sprintf(`pod=%q`, inc.PodName))
+	} else {
+		matchers = append(matchers, fmt.Sprintf(`app=%q`, svc))
+	}
+	logQL := "{" + strings.Join(matchers, ",") + `} |~ "(?i)(error|fatal|panic|exception|timeout|500|502|503)"`
+
+	lookback := 15 * time.Minute
+	if raw := l.cfg.Options["lookback"]; raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			lookback = d
+		}
+	}
+
+	now := time.Now()
+	q := url.Values{}
+	q.Set("query", logQL)
+	q.Set("start", fmt.Sprintf("%d", now.Add(-lookback).UnixNano()))
+	q.Set("end", fmt.Sprintf("%d", now.UnixNano()))
+	q.Set("limit", "50")
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/loki/api/v1/query_range?"+q.Encode(), nil)
+	if err != nil {
+		return nil
+	}
+	for k, v := range l.cfg.Headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := l.client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil
+	}
+
+	var parsed lokiRangeResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSourceResponseBytes)).Decode(&parsed); err != nil {
+		return nil
+	}
+
+	type sigAgg struct {
+		msg   string
+		count int
+	}
+	bySig := make(map[string]*sigAgg)
+	for _, stream := range parsed.Data.Result {
+		for _, pair := range stream.Values {
+			if len(pair) < 2 {
+				continue
+			}
+			line := strings.TrimSpace(pair[1])
+			if line == "" {
+				continue
+			}
+			sig := line
+			if len(sig) > 80 {
+				sig = sig[:80]
+			}
+			agg, ok := bySig[sig]
+			if !ok {
+				agg = &sigAgg{msg: line}
+				bySig[sig] = agg
+			}
+			agg.count++
+		}
+	}
+	if len(bySig) == 0 {
+		return nil
+	}
+
+	clusters := make([]*sigAgg, 0, len(bySig))
+	for _, agg := range bySig {
+		clusters = append(clusters, agg)
+	}
+	sort.Slice(clusters, func(i, j int) bool {
+		if clusters[i].count != clusters[j].count {
+			return clusters[i].count > clusters[j].count
+		}
+		return clusters[i].msg < clusters[j].msg
+	})
+	if len(clusters) > 3 {
+		clusters = clusters[:3]
+	}
+
+	existing := make(map[string]struct{}, len(inc.ErrorClusters))
+	for _, ec := range inc.ErrorClusters {
+		existing[ec.Message] = struct{}{}
+	}
+	attached := false
+	for _, c := range clusters {
+		if _, dup := existing[c.msg]; dup {
+			continue
+		}
+		inc.ErrorClusters = append(inc.ErrorClusters, model.ErrorCluster{
+			Source:   l.Name(),
+			Message:  c.msg,
+			Count:    c.count,
+			LastSeen: now,
+		})
+		attached = true
+	}
+	if attached {
+		addUniqueSource(&inc.Sources, l.Name())
+	}
 	return nil
 }

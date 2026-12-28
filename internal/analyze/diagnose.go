@@ -151,12 +151,17 @@ func DiagnosePod(
 				"Check if any referenced PersistentVolumeClaims are still Pending",
 			},
 		}
+		lowerSched := strings.ToLower(schedMsg)
 		if culprit := AnnotateSuspectChanges(diff, model.BadgePending); culprit != "" {
 			diag.LikelyCulprit = culprit
+		} else if strings.Contains(lowerSched, "persistentvolumeclaim") || strings.Contains(lowerSched, "unbound") {
+			diag.LikelyCulprit = "Referenced PersistentVolumeClaim is missing or still unbound"
 		} else if strings.Contains(schedMsg, "Insufficient") {
 			diag.LikelyCulprit = "Cluster lacks allocatable capacity matching pod resource requests"
-		} else if strings.Contains(schedMsg, "taint") {
+		} else if strings.Contains(lowerSched, "taint") {
 			diag.LikelyCulprit = "Missing toleration for node taint"
+		} else if strings.Contains(lowerSched, "affinity") || strings.Contains(lowerSched, "nodeselector") {
+			diag.LikelyCulprit = "No nodes match pod nodeSelector or affinity rules"
 		}
 		return model.SeverityWarning, model.BadgePending, diag
 	}
@@ -276,31 +281,41 @@ func DiagnosePod(
 		return model.SeverityCritical, model.BadgeOOMKilled, diag
 	}
 
-	// 7. CrashLoopBackOff or non-zero exit crash
-	if waitReason == "CrashLoopBackOff" || (exitCodePtr != nil && *exitCodePtr != 0) {
+	// 7. CrashLoopBackOff or non-zero exit crash (including failed Jobs)
+	if waitReason == "CrashLoopBackOff" || (exitCodePtr != nil && *exitCodePtr != 0) || pod.Status.Phase == corev1.PodFailed {
 		badge := model.BadgeCrashLoop
 		if waitReason != "CrashLoopBackOff" {
 			badge = model.BadgeTerminated
 		}
 		signal, explanation := explainExitCode(exitCodePtr)
+		isJob := hasOwnerKind(pod, "Job")
 		headline := fmt.Sprintf("Container crashing repeatedly (%s)", explanation)
-		if badge == model.BadgeTerminated {
+		if isJob && badge == model.BadgeTerminated {
+			headline = fmt.Sprintf("Job pod failed (%s)", explanation)
+		} else if badge == model.BadgeTerminated {
 			headline = fmt.Sprintf("Container exited abnormally (%s)", explanation)
 		}
-		summary := emptyOr(termMsg, fmt.Sprintf("Container exited with %s.", explanation))
+		summary := emptyOr(termMsg, emptyOr(pod.Status.Message, fmt.Sprintf("Container exited with %s.", explanation)))
 		if waitReason == "CrashLoopBackOff" {
 			summary = fmt.Sprintf("Kubelet is backing off restarts after container exited with %s.", explanation)
 		}
+		nextSteps := []string{
+			"Inspect [2] Logs (previous) for the panic, exception, or fatal startup error",
+			"Check [1] Diff for new image tags, renamed env vars, or entrypoint changes",
+		}
+		if isJob {
+			nextSteps = []string{
+				"Inspect [2] Logs for the failing Job task error or exit trace",
+				"Check Job backoffLimit / activeDeadlineSeconds and upstream input data",
+			}
+		}
 		diag := model.Diagnosis{
-			Headline: headline,
-			ExitCode: exitCodePtr,
-			Signal:   signal,
-			Reason:   emptyOr(waitReason, emptyOr(termReason, "Error")),
-			Summary:  summary,
-			NextSteps: []string{
-				"Inspect [2] Logs (previous) for the panic, exception, or fatal startup error",
-				"Check [1] Diff for new image tags, renamed env vars, or entrypoint changes",
-			},
+			Headline:  headline,
+			ExitCode:  exitCodePtr,
+			Signal:    signal,
+			Reason:    emptyOr(waitReason, emptyOr(termReason, emptyOr(pod.Status.Reason, "Error"))),
+			Summary:   summary,
+			NextSteps: nextSteps,
 		}
 		if culprit := AnnotateSuspectChanges(diff, badge); culprit != "" {
 			diag.LikelyCulprit = culprit
@@ -464,6 +479,15 @@ func containerMemoryLimit(pod *corev1.Pod, target *corev1.ContainerStatus) strin
 func containsString(slice []string, item string) bool {
 	for _, s := range slice {
 		if s == item {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOwnerKind(pod *corev1.Pod, kind string) bool {
+	for _, ref := range pod.OwnerReferences {
+		if ref.Kind == kind {
 			return true
 		}
 	}

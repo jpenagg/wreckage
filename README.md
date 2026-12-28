@@ -156,18 +156,17 @@ Plugins receive `{"action":"list"|"enrich","namespace":"...","service":"..."}` o
 | `Space` or `:` | Open Command Palette (fuzzy-search any action) |
 | `j` / `k` or `↑` / `↓` | Select signal (inbox) or scroll (evidence) |
 | `J` / `K` or `PgUp` / `PgDn` | Scroll evidence without leaving inbox |
-| `Tab` / `Shift+Tab` | Cycle focus forward / backward: Signals ↔ Evidence ↔ AI Prompt |
+| `Tab` / `Shift+Tab` | Cycle focus forward / backward across visible panes (`Signals ↔ Evidence`, plus `AI` when open) |
 | `1` – `6` | `Diff` / `Logs` / `Traces` / `Alerts` / `Timeline` / `Node` |
-| `a` | Focus per-signal AI prompt (`Esc` or `Tab` returns to signals) |
-| `z` / `Z` | Full-height Evidence box · Full-height AI box (ideal for laptops) |
-| `Ctrl+A` | Cycle right-column layout: Split → Full AI → Full Evidence |
+| `a` | Open / focus the on-demand AI drawer (`Esc` closes back to 2-pane Evidence, `Ctrl+X` cancels) |
+| `z` | Toggle split vs. full-height when AI drawer is open |
 | `A` / `Ctrl+P` | Connect or switch AI backend live (no restart) |
-| `x` | Inspect, copy, or run proposed actions |
+| `x` | Inspect, copy, or run context-pinned proposed actions |
 | `Ctrl+E` | Elevate privileges (`RO` ↔ `ELEVATED`) |
-| `/` | Filter inbox (service, pod, ns, badge, source) |
-| `p` / `f` | Toggle previous/current logs · errors-only filter |
+| `/` | Filter inbox (or search log lines when on Logs tab) |
+| `p` / `c` / `f` / `w` | Toggle previous/current logs · switch container · errors-only · wrap lines |
 | `e` | Export redacted Markdown report (clipboard + file) |
-| `n` / `r` | Switch namespace · refresh all sources |
+| `n` / `r` / `R` | Switch namespace · refresh now · toggle auto-refresh (`--watch`) |
 | `?` / `q` | Help overlay · Quit |
 
 ## Contributing & Validation

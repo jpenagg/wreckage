@@ -25,6 +25,13 @@ func TestExtractProposedActions(t *testing.T) {
 	if actions[1].Risk != "low" {
 		t.Errorf("expected low risk for kubectl get pods, got %s", actions[1].Risk)
 	}
+
+	// Backslash-continued multi-line shell command should fold into a single action.
+	multiLine := "Patch deployment:\n```bash\nkubectl --context prod-east patch deployment/api \\\n  -n checkout \\\n  --type=merge -p '{\"spec\":{\"replicas\":2}}'\n```\n"
+	multiActions := ExtractProposedActions(multiLine, "test-ai")
+	if len(multiActions) != 1 || !strings.Contains(multiActions[0].Command, "--type=merge") {
+		t.Fatalf("expected 1 folded multi-line action, got %+v", multiActions)
+	}
 }
 
 func TestOpenAIBackendHTTP(t *testing.T) {

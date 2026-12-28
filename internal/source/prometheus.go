@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -102,6 +104,151 @@ func (p *PrometheusSource) Fetch(ctx context.Context, namespace string) (FetchRe
 	return FetchResult{Alerts: alerts}, nil
 }
 
-func (p *PrometheusSource) Enrich(_ context.Context, _ *model.Incident) error {
+type promRangeResponse struct {
+	Status string `json:"status"`
+	Data   struct {
+		Result []struct {
+			Values [][]any `json:"values"`
+		} `json:"result"`
+	} `json:"data"`
+}
+
+func (p *PrometheusSource) Enrich(ctx context.Context, inc *model.Incident) error {
+	baseURL := strings.TrimRight(p.cfg.URL, "/")
+	if baseURL == "" || inc == nil {
+		return nil
+	}
+	svc := inc.CanonicalService()
+	if svc == "" {
+		return nil
+	}
+
+	nsFilter := ""
+	if inc.Namespace != "" {
+		nsFilter = fmt.Sprintf(`namespace="%s",`, escapePromLabel(inc.Namespace))
+	}
+	podMatcher := fmt.Sprintf(`pod=~"%s.*"`, escapePromRegex(svc))
+	if inc.PodName != "" {
+		podMatcher = fmt.Sprintf(`pod="%s"`, escapePromLabel(inc.PodName))
+	}
+
+	type metricSpec struct {
+		name  string
+		query string
+		unit  string
+	}
+	memQuery := fmt.Sprintf(`sum(container_memory_working_set_bytes{%s%s,container!=""}) / 1048576`, nsFilter, podMatcher)
+	if custom := p.cfg.Options["memory_query"]; custom != "" {
+		memQuery = strings.NewReplacer("$namespace", inc.Namespace, "$service", svc, "$pod", inc.PodName).Replace(custom)
+	}
+	cpuQuery := fmt.Sprintf(`sum(rate(container_cpu_usage_seconds_total{%s%s,container!=""}[2m])) * 1000`, nsFilter, podMatcher)
+	if custom := p.cfg.Options["cpu_query"]; custom != "" {
+		cpuQuery = strings.NewReplacer("$namespace", inc.Namespace, "$service", svc, "$pod", inc.PodName).Replace(custom)
+	}
+
+	specs := []metricSpec{
+		{name: "Memory Working Set", query: memQuery, unit: "MiB"},
+		{name: "CPU Usage", query: cpuQuery, unit: "m"},
+	}
+
+	attached := false
+	for _, spec := range specs {
+		vals, ok := p.querySparkline(ctx, baseURL, spec.query)
+		if !ok || len(vals) == 0 {
+			continue
+		}
+		latest := vals[len(vals)-1]
+		base := vals[0]
+		status := "ok"
+		if base > 0 && latest >= base*1.8 {
+			status = "critical"
+		} else if base > 0 && latest >= base*1.3 {
+			status = "warn"
+		}
+		inc.Metrics = append(inc.Metrics, model.MetricSnapshot{
+			Name:      spec.name,
+			Source:    p.Name(),
+			Value:     formatMetricValue(latest, spec.unit),
+			Baseline:  formatMetricValue(base, spec.unit),
+			Status:    status,
+			Sparkline: vals,
+		})
+		attached = true
+	}
+	if attached {
+		addUniqueSource(&inc.Sources, p.Name())
+	}
 	return nil
+}
+
+func (p *PrometheusSource) querySparkline(ctx context.Context, baseURL, query string) ([]float64, bool) {
+	now := time.Now()
+	q := url.Values{}
+	q.Set("query", query)
+	q.Set("start", fmt.Sprintf("%d", now.Add(-15*time.Minute).Unix()))
+	q.Set("end", fmt.Sprintf("%d", now.Unix()))
+	q.Set("step", "60")
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/query_range?"+q.Encode(), nil)
+	if err != nil {
+		return nil, false
+	}
+	for k, v := range p.cfg.Headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, false
+	}
+
+	var parsed promRangeResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSourceResponseBytes)).Decode(&parsed); err != nil {
+		return nil, false
+	}
+	if parsed.Status != "success" || len(parsed.Data.Result) == 0 {
+		return nil, false
+	}
+
+	var vals []float64
+	for _, pt := range parsed.Data.Result[0].Values {
+		if len(pt) < 2 {
+			continue
+		}
+		raw, ok := pt[1].(string)
+		if !ok {
+			continue
+		}
+		if f, err := strconv.ParseFloat(raw, 64); err == nil {
+			vals = append(vals, f)
+		}
+	}
+	return vals, len(vals) > 0
+}
+
+func formatMetricValue(v float64, unit string) string {
+	if v >= 100 {
+		return fmt.Sprintf("%.0f%s", v, unit)
+	}
+	return fmt.Sprintf("%.1f%s", v, unit)
+}
+
+func escapePromLabel(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+	return r.Replace(s)
+}
+
+func escapePromRegex(s string) string {
+	const meta = `\.+*?()|[]{}^$`
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if strings.IndexByte(meta, s[i]) >= 0 {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	return escapePromLabel(b.String())
 }

@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Severity ranks how urgent an incident is for inbox sorting and styling.
 type Severity int
@@ -51,10 +54,46 @@ const (
 
 // ClusterInfo describes the active runtime target.
 type ClusterInfo struct {
-	Context   string `json:"context,omitempty"`
-	Cluster   string `json:"cluster,omitempty"`
-	Namespace string `json:"namespace,omitempty"` // empty means all namespaces
-	Demo      bool   `json:"demo,omitempty"`
+	Context    string `json:"context,omitempty"`
+	Cluster    string `json:"cluster,omitempty"`
+	Namespace  string `json:"namespace,omitempty"` // empty means all namespaces
+	Demo       bool   `json:"demo,omitempty"`
+	Kubeconfig string `json:"-"` // explicit local kubeconfig path when provided (never serialized over HTTP)
+}
+
+// KubectlPrefix returns "kubectl" pinned to the active kubeconfig and context when non-default
+// so proposed actions never execute against the wrong cluster.
+func (c ClusterInfo) KubectlPrefix() string {
+	var b strings.Builder
+	b.WriteString("kubectl")
+	if c.Kubeconfig != "" {
+		b.WriteString(" --kubeconfig ")
+		b.WriteString(shellQuoteArg(c.Kubeconfig))
+	}
+	if !c.Demo && c.Context != "" && c.Context != "in-cluster" {
+		b.WriteString(" --context ")
+		b.WriteString(shellQuoteArg(c.Context))
+	}
+	return b.String()
+}
+
+func shellQuoteArg(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+			ch == '-' || ch == '_' || ch == '.' || ch == '/' || ch == ':' || ch == '@' || ch == '+') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // SourceStatus reports the health and capabilities of a configured signal source.

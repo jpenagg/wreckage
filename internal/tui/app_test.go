@@ -48,6 +48,9 @@ func TestTUIv2MultiSourceAgentAndSafetyWorkflow(t *testing.T) {
 
 	view := m.View()
 	assertFitsTerminal(t, view, 120, 36, "120x36 initial")
+	if m.rightLayout != layoutEvidenceFull {
+		t.Fatalf("expected clean 2-pane layoutEvidenceFull by default, got %v", m.rightLayout)
+	}
 	if !strings.Contains(view, "WRECKAGE") || !strings.Contains(view, "DEMO") || !strings.Contains(view, "RO") {
 		t.Fatalf("expected WRECKAGE, DEMO, and RO badges in header")
 	}
@@ -155,13 +158,16 @@ func TestTUIv2MultiSourceAgentAndSafetyWorkflow(t *testing.T) {
 		t.Fatal("expected Ctrl+E to drop privileges back to RO")
 	}
 
-	// Test full-height Evidence (z) and full-height AI (Z) toggles, asserting zero overflow and intact bottom borders.
+	// Test Esc dismissing AI drawer back to 2-pane Evidence, and z/Z toggling Split & Full-AI.
+	if m.rightLayout != layoutEvidenceFull {
+		t.Fatalf("expected Esc from AI prompt to dismiss AI drawer back to layoutEvidenceFull, got %v", m.rightLayout)
+	}
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("z")})
 	m = updated.(Model)
-	if m.rightLayout != layoutEvidenceFull {
-		t.Fatalf("expected layoutEvidenceFull on z, got %v", m.rightLayout)
+	if m.rightLayout != layoutSplit {
+		t.Fatalf("expected layoutSplit on z from layoutEvidenceFull, got %v", m.rightLayout)
 	}
-	assertFitsTerminal(t, m.View(), 120, 36, "120x36 full evidence")
+	assertFitsTerminal(t, m.View(), 120, 36, "120x36 split view")
 
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Z")})
 	m = updated.(Model)

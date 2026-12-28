@@ -279,4 +279,54 @@ func TestDiffPodSpecsNewContainerAndEquivalentQuantities(t *testing.T) {
 	if len(newDiff.Changes) != 1 || newDiff.Changes[0].Field != "container.sidecar" || newDiff.Changes[0].Before != "<not present>" {
 		t.Fatalf("expected single container-added change for sidecar, got %+v", newDiff.Changes)
 	}
+
+	// Rollout restart & config checksum annotations should be surfaced in diff.
+	DiffTemplateAnnotations(eqDiff,
+		map[string]string{"checksum/config": "aaa111"},
+		map[string]string{"checksum/config": "bbb222", "kubectl.kubernetes.io/restartedAt": "2026-12-20T15:00:00Z"},
+	)
+	if len(eqDiff.Changes) != 2 {
+		t.Fatalf("expected 2 template annotation changes, got %+v", eqDiff.Changes)
+	}
+}
+
+func TestDiagnoseUnboundPVCAndFailedJob(t *testing.T) {
+	pvcPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-0", Namespace: "data"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			Conditions: []corev1.PodCondition{{
+				Type:    corev1.PodScheduled,
+				Status:  corev1.ConditionFalse,
+				Reason:  corev1.PodReasonUnschedulable,
+				Message: `0/3 nodes are available: pod has unbound immediate PersistentVolumeClaims.`,
+			}},
+		},
+	}
+	_, badge, diag := DiagnosePod(pvcPod, nil, nil, nil, nil)
+	if badge != model.BadgePending || !strings.Contains(diag.LikelyCulprit, "PersistentVolumeClaim") {
+		t.Fatalf("expected Pending PVC diagnosis, got badge=%s culprit=%q", badge, diag.LikelyCulprit)
+	}
+
+	jobPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "nightly-etl-xyz",
+			Namespace:       "batch",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: "nightly-etl"}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodFailed,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: "etl",
+				State: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"},
+				},
+			}},
+		},
+	}
+	target, _ := SelectTargetContainer(jobPod)
+	_, jobBadge, jobDiag := DiagnosePod(jobPod, target, nil, nil, nil)
+	if jobBadge != model.BadgeTerminated || !strings.Contains(jobDiag.Headline, "Job pod failed") {
+		t.Fatalf("expected Job failure headline, got badge=%s headline=%q", jobBadge, jobDiag.Headline)
+	}
 }

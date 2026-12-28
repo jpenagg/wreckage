@@ -112,6 +112,59 @@ func DiffPodSpecs(
 	return diff
 }
 
+// DiffTemplateAnnotations records meaningful rollout-triggering PodTemplate annotation changes
+// (such as kubectl rollout restart timestamps or Helm/Kustomize config/secret checksum hashes).
+func DiffTemplateAnnotations(diff *model.RevisionDiff, prevAnn, currAnn map[string]string) {
+	if diff == nil {
+		return
+	}
+	keysSet := make(map[string]struct{})
+	for k := range prevAnn {
+		if isTrackedRolloutAnnotation(k) {
+			keysSet[k] = struct{}{}
+		}
+	}
+	for k := range currAnn {
+		if isTrackedRolloutAnnotation(k) {
+			keysSet[k] = struct{}{}
+		}
+	}
+	if len(keysSet) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(keysSet))
+	for k := range keysSet {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		pVal := prevAnn[k]
+		cVal := currAnn[k]
+		if pVal == cVal {
+			continue
+		}
+		note := "config/rollout trigger changed"
+		if k == "kubectl.kubernetes.io/restartedAt" {
+			note = "manual rollout restart"
+		}
+		diff.Changes = append(diff.Changes, model.DiffChange{
+			Category: "config",
+			Field:    "annotation." + k,
+			Before:   emptyOr(pVal, "<unset>"),
+			After:    emptyOr(cVal, "<removed>"),
+			Note:     note,
+		})
+	}
+}
+
+func isTrackedRolloutAnnotation(key string) bool {
+	lower := strings.ToLower(key)
+	return key == "kubectl.kubernetes.io/restartedAt" ||
+		strings.Contains(lower, "checksum/") ||
+		strings.Contains(lower, "config-hash") ||
+		strings.Contains(lower, "secret-hash")
+}
+
 // AnnotateSuspectChanges marks diff entries that strongly correlate with the observed failure badge.
 func AnnotateSuspectChanges(diff *model.RevisionDiff, badge model.StatusBadge) string {
 	if diff == nil || len(diff.Changes) == 0 {

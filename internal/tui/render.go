@@ -120,7 +120,7 @@ func renderWhatChangedTab(inc model.Incident, width int) string {
 	return b.String()
 }
 
-func renderLogsAndErrorsTab(inc model.Incident, errorsOnly, wrapLines, loading bool, width int) string {
+func renderLogsAndErrorsTab(inc model.Incident, errorsOnly, wrapLines, loading bool, logFilter string, logFiltering bool, logFilterView string, width int) string {
 	var b strings.Builder
 
 	if len(inc.ErrorClusters) > 0 {
@@ -147,16 +147,39 @@ func renderLogsAndErrorsTab(inc model.Incident, errorsOnly, wrapLines, loading b
 	if wrapLines {
 		wrapTag = styleCyan.Render("wrap")
 	}
+	ctrLabel := emptyOrDash(inc.Logs.Container)
+	if len(inc.Containers) > 1 {
+		idx := 1
+		for i, c := range inc.Containers {
+			if c.Name == inc.ContainerName || c.Name == inc.Logs.Container {
+				idx = i + 1
+				break
+			}
+		}
+		ctrLabel = fmt.Sprintf("%s (%d/%d)", ctrLabel, idx, len(inc.Containers))
+	}
 	b.WriteString(fmt.Sprintf("Logs: %s  ·  Source: %s  ·  Filter: %s  ·  Lines: %s\n",
-		styleBright.Render(emptyOrDash(inc.Logs.Container)),
+		styleBright.Render(ctrLabel),
 		styleAccent.Render(strings.ToUpper(sourceLabel)),
 		filterTag,
 		wrapTag,
 	))
+	var tipParts []string
 	if inc.PodName != "" && inc.ContainerName != "" {
-		b.WriteString(styleMuted.Render("Press [p] previous/current logs · [f] errors-only · [w] wrap lines") + "\n\n")
+		tipParts = append(tipParts, "[p] prev/curr")
+	}
+	if len(inc.Containers) > 1 {
+		tipParts = append(tipParts, "[c] container")
+	}
+	tipParts = append(tipParts, "[/] search", "[f] errors-only", "[w] wrap")
+	b.WriteString(styleMuted.Render("Press "+strings.Join(tipParts, " · ")) + "\n")
+
+	if logFiltering {
+		b.WriteString(styleAccent.Render("/ ") + logFilterView + "\n\n")
+	} else if strings.TrimSpace(logFilter) != "" {
+		b.WriteString(styleCyan.Render("Search: ") + styleBright.Render(logFilter) + styleMuted.Render("  (Esc to clear)") + "\n\n")
 	} else {
-		b.WriteString(styleMuted.Render("Press [f] errors-only · [w] wrap lines") + "\n\n")
+		b.WriteString("\n")
 	}
 
 	if loading {
@@ -174,10 +197,14 @@ func renderLogsAndErrorsTab(inc model.Incident, errorsOnly, wrapLines, loading b
 		return b.String()
 	}
 
+	query := strings.ToLower(strings.TrimSpace(logFilter))
 	shown := 0
 	maxTextWidth := maxInt(20, width-16)
 	for _, l := range inc.Logs.Lines {
 		if errorsOnly && l.Level == "info" {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(l.Text), query) && !strings.Contains(strings.ToLower(l.Timestamp), query) {
 			continue
 		}
 		shown++
@@ -214,8 +241,12 @@ func renderLogsAndErrorsTab(inc model.Incident, errorsOnly, wrapLines, loading b
 		}
 	}
 
-	if shown == 0 && errorsOnly {
-		b.WriteString(styleMuted.Render("No error or warning lines matched. Press [f] to view all log lines."))
+	if shown == 0 {
+		if query != "" {
+			b.WriteString(styleMuted.Render(fmt.Sprintf("No log lines matched %q. Press [Esc] to clear search.", strings.TrimSpace(logFilter))))
+		} else if errorsOnly {
+			b.WriteString(styleMuted.Render("No error or warning lines matched. Press [f] to view all log lines."))
+		}
 	}
 
 	return b.String()
@@ -602,9 +633,9 @@ func renderAgentConversation(
 		}
 		label := emptyOrDash(backendName)
 		if strings.TrimSpace(streamBuf) != "" {
-			b.WriteString(spinView + " " + styleMuted.Render(label+" streaming"+elapsed))
+			b.WriteString(spinView + " " + styleMuted.Render(label+" streaming"+elapsed+" · [Ctrl+X] cancel"))
 		} else {
-			b.WriteString(spinView + " " + styleMuted.Render(label+" thinking"+elapsed))
+			b.WriteString(spinView + " " + styleMuted.Render(label+" thinking"+elapsed+" · [Ctrl+X] cancel"))
 		}
 	}
 
